@@ -1,0 +1,200 @@
+diff --git a/node_modules/react-native-bluetooth-escpos-printer/android/build.gradle b/node_modules/react-native-bluetooth-escpos-printer/android/build.gradle
+index d86e4f5..e46378e 100644
+--- a/node_modules/react-native-bluetooth-escpos-printer/android/build.gradle
++++ b/node_modules/react-native-bluetooth-escpos-printer/android/build.gradle
+@@ -1,7 +1,13 @@
+ buildscript {
+     repositories {
+-        jcenter { url "http://jcenter.bintray.com/" }
+-        maven {url "http://repo.spring.io/plugins-release/"}
++        maven {
++            url "https://jcenter.bintray.com/"
++            allowInsecureProtocol = true
++        }
++        maven {
++            url "https://repo.spring.io/plugins-release/"
++            allowInsecureProtocol = true
++        }
+         mavenCentral()
+         maven {
+             // All of React Native (JS, Obj-C sources, Android binaries) is installed from npm
+@@ -20,12 +26,12 @@ buildscript {
+ apply plugin: 'com.android.library'
+ 
+ android {
+-    compileSdkVersion 27
+-    buildToolsVersion "27.0.3"
++    compileSdkVersion 35
++    
+ 
+     defaultConfig {
+-        minSdkVersion 16
+-        targetSdkVersion 24
++        minSdkVersion 21
++        targetSdkVersion 35
+         versionCode 1
+         versionName "1.0"
+     }
+@@ -40,8 +46,14 @@ android {
+ }
+ 
+ repositories {
+-    jcenter { url "http://jcenter.bintray.com/" }
+-    maven {url "http://repo.spring.io/plugins-release/"}
++    maven {
++            url "https://jcenter.bintray.com/"
++            allowInsecureProtocol = true
++        }
++    maven {
++            url "https://repo.spring.io/plugins-release/"
++            allowInsecureProtocol = true
++        }
+     mavenCentral()
+     maven {
+         // All of React Native (JS, Obj-C sources, Android binaries) is installed from npm
+@@ -53,8 +65,8 @@ repositories {
+ }
+ 
+ dependencies {
+-    compile fileTree(dir: 'libs', include: ['*.jar'])
++    implementation fileTree(dir: 'libs', include: ['*.jar'])
+     implementation 'com.facebook.react:react-native:+'  // From node_modules
+-    implementation group: 'com.android.support', name: 'support-v4', version: '27.0.0'
++    // Removed old support-v4 library - using AndroidX which is already included in the project
+     implementation "com.google.zxing:core:3.3.0"
+ }
+\ No newline at end of file
+diff --git a/node_modules/react-native-bluetooth-escpos-printer/android/src/main/java/cn/jystudio/bluetooth/RNBluetoothManagerModule.java b/node_modules/react-native-bluetooth-escpos-printer/android/src/main/java/cn/jystudio/bluetooth/RNBluetoothManagerModule.java
+index dd5d33e..bcdf209 100644
+--- a/node_modules/react-native-bluetooth-escpos-printer/android/src/main/java/cn/jystudio/bluetooth/RNBluetoothManagerModule.java
++++ b/node_modules/react-native-bluetooth-escpos-printer/android/src/main/java/cn/jystudio/bluetooth/RNBluetoothManagerModule.java
+@@ -10,8 +10,8 @@ import android.content.Intent;
+ import android.content.IntentFilter;
+ import android.content.pm.PackageManager;
+ import android.os.Bundle;
+-import android.support.v4.app.ActivityCompat;
+-import android.support.v4.content.ContextCompat;
++import androidx.core.app.ActivityCompat;
++import androidx.core.content.ContextCompat;
+ import android.util.Log;
+ import android.widget.Toast;
+ import com.facebook.react.bridge.*;
+diff --git a/node_modules/react-native-bluetooth-escpos-printer/index.js b/node_modules/react-native-bluetooth-escpos-printer/index.js
+index 2873c53..f631b0b 100644
+--- a/node_modules/react-native-bluetooth-escpos-printer/index.js
++++ b/node_modules/react-native-bluetooth-escpos-printer/index.js
+@@ -1,13 +1,22 @@
+ 
+ import { NativeModules } from 'react-native';
+- const {BluetoothManager,BluetoothEscposPrinter,BluetoothTscPrinter}= NativeModules;
++const { BluetoothManager, BluetoothEscposPrinter, BluetoothTscPrinter } = NativeModules;
+ 
+-BluetoothTscPrinter.DIRECTION = {
++// Guard to avoid crashes when TSC module is not available (e.g., Expo Go or not linked)
++const hasTscPrinter = !!BluetoothTscPrinter;
++
++if (hasTscPrinter) {
++  BluetoothTscPrinter.DIRECTION = {
+     FORWARD: 0,
+-    BACKWARD: 1
+-};
++    BACKWARD: 1,
++  };
++} else {
++  // Provide safe stub to prevent undefined property access
++  console.warn('[react-native-bluetooth-escpos-printer] BluetoothTscPrinter not linked; skipping TSC constants.');
++}
+ 
+-BluetoothTscPrinter.DENSITY = {
++if (hasTscPrinter) {
++  BluetoothTscPrinter.DENSITY = {
+     DNESITY0: 0,
+     DNESITY1: 1,
+     DNESITY2: 2,
+@@ -23,39 +32,42 @@ BluetoothTscPrinter.DENSITY = {
+     DNESITY12: 12,
+     DNESITY13: 13,
+     DNESITY14: 14,
+-    DNESITY15: 15
+-};
+-BluetoothTscPrinter.BARCODETYPE = {
+-    CODE128: "128",
+-    CODE128M: "128M",
+-    EAN128: "EAN128",
+-    ITF25: "25",
+-    ITF25C: "25C",
+-    CODE39: "39",
+-    CODE39C: "39C",
+-    CODE39S: "39S",
+-    CODE93: "93",
+-    EAN13: "EAN13",
+-    EAN13_2: "EAN13+2",
+-    EAN13_5: "EAN13+5",
+-    EAN8: "EAN8",
+-    EAN8_2: "EAN8+2",
+-    EAN8_5: "EAN8+5",
+-    CODABAR: "CODA",
+-    POST: "POST",
+-    UPCA: "EAN13",
+-    UPCA_2: "EAN13+2",
+-    UPCA_5: "EAN13+5",
+-    UPCE: "EAN13",
+-    UPCE_2: "EAN13+2",
+-    UPCE_5: "EAN13+5",
+-    CPOST: "CPOST",
+-    MSI: "MSI",
+-    MSIC: "MSIC",
+-    PLESSEY: "PLESSEY",
+-    ITF14: "ITF14",
+-    EAN14: "EAN14"
+-};
++    DNESITY15: 15,
++  };
++}
++if (hasTscPrinter) {
++  BluetoothTscPrinter.BARCODETYPE = {
++    CODE128: '128',
++    CODE128M: '128M',
++    EAN128: 'EAN128',
++    ITF25: '25',
++    ITF25C: '25C',
++    CODE39: '39',
++    CODE39C: '39C',
++    CODE39S: '39S',
++    CODE93: '93',
++    EAN13: 'EAN13',
++    EAN13_2: 'EAN13+2',
++    EAN13_5: 'EAN13+5',
++    EAN8: 'EAN8',
++    EAN8_2: 'EAN8+2',
++    EAN8_5: 'EAN8+5',
++    CODABAR: 'CODA',
++    POST: 'POST',
++    UPCA: 'EAN13',
++    UPCA_2: 'EAN13+2',
++    UPCA_5: 'EAN13+5',
++    UPCE: 'EAN13',
++    UPCE_2: 'EAN13+2',
++    UPCE_5: 'EAN13+5',
++    CPOST: 'CPOST',
++    MSI: 'MSI',
++    MSIC: 'MSIC',
++    PLESSEY: 'PLESSEY',
++    ITF14: 'ITF14',
++    EAN14: 'EAN14',
++  };
++}
+ BluetoothTscPrinter.FONTTYPE = {
+     FONT_1: "1",
+     FONT_2: "2",
+@@ -142,5 +154,8 @@ BluetoothEscposPrinter.ALIGN={
+     RIGHT:2
+ };
+ 
+- module.exports ={
+-    BluetoothManager,BluetoothEscposPrinter,BluetoothTscPrinter};
++module.exports = {
++    BluetoothManager,
++    BluetoothEscposPrinter,
++    BluetoothTscPrinter
++};

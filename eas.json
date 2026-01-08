@@ -7,6 +7,10 @@
     "development": {
       "developmentClient": true,
       "distribution": "internal",
+      "env": {
+        "NPM_CONFIG_LEGACY_PEER_DEPS": "true"
+      },
+      "node": "20.11.0",
       "android": {
         "image": "latest"
       },
@@ -23,18 +27,27 @@
     "preview": {
       "distribution": "internal",
       "channel": "main",
+      "env": {
+        "NPM_CONFIG_LEGACY_PEER_DEPS": "true"
+      },
       "android": {
-        "image": "latest"
+        "image": "latest",
+        "buildType": "apk"
       },
       "ios": {
-        "image": "latest"
+        "image": "latest",
+        "simulator": false
       }
     },
     "production": {
       "channel": "production",
       "autoIncrement": true,
+      "env": {
+        "NPM_CONFIG_LEGACY_PEER_DEPS": "true"
+      },
       "android": {
-        "image": "latest"
+        "image": "latest",
+        "buildType": "app-bundle"
       },
       "ios": {
         "image": "latest"

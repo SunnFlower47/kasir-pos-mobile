@@ -121,39 +121,44 @@ class PrinterService {
       console.warn('Failed to load settings from backend, using local/defaults:', error);
     }
 
+    // Helper function to parse boolean values from database
+    const parseBoolean = (value: any): boolean => {
+      if (value === true || value === '1' || value === 1) return true;
+      if (value === false || value === '0' || value === 0) return false;
+      return false;
+    };
+
     // Merge settings with priority: Local > Backend > Defaults
-    // Template, scale, autoScale, paperSize are device-specific (from local storage)
+    // Template, scale, autoScale, paperSize are device-specific (ONLY from local storage, NOT from backend)
     // Other settings are shared (from backend)
     this.settings = {
-      // Device-specific settings: prioritize local storage, fallback to backend, then defaults
-      template: (localSettings?.template as any) || 
-                (backendSettings?.printer_template as any) || 
-                '58mm',
-      scale: localSettings?.scale ?? 
-             (backendSettings?.printer_scale ? parseInt(backendSettings.printer_scale) : undefined) ?? 
-             90,
-      autoScale: localSettings?.autoScale !== undefined 
-                 ? localSettings.autoScale 
-                 : (backendSettings?.printer_auto_scale === '1' || backendSettings?.printer_auto_scale === true || true),
-      paperSize: (localSettings?.paperSize as any) || 
-                 (backendSettings?.paper_size as any) || 
-                 '58mm',
+      // Device-specific settings: ONLY from local storage, never from backend
+      template: (localSettings?.template as any) || '58mm',
+      scale: localSettings?.scale ?? 90,
+      autoScale: localSettings?.autoScale !== undefined ? localSettings.autoScale : true,
+      paperSize: (localSettings?.paperSize as any) || '58mm',
       // Shared settings: prioritize backend, fallback to local, then defaults
       fontSize: (backendSettings?.font_size as any) || 
                 (localSettings?.fontSize as any) || 
                 'normal',
-      printLogo: (backendSettings?.print_logo === '1' || backendSettings?.print_logo === true) ||
-                 (localSettings?.printLogo ?? true),
-      printHeader: (backendSettings?.print_header === '1' || backendSettings?.print_header === true) ||
-                   (localSettings?.printHeader ?? true),
-      printFooter: (backendSettings?.print_footer === '1' || backendSettings?.print_footer === true) ||
-                   (localSettings?.printFooter ?? true),
-      printCopies: backendSettings?.print_copies ? parseInt(backendSettings.print_copies) : 
-                   (localSettings?.printCopies ?? 1),
-      autoPrint: (backendSettings?.auto_print === '1' || backendSettings?.auto_print === true) ||
-                 (localSettings?.autoPrint ?? false),
-      printCustomerCopy: (backendSettings?.print_customer_copy === '1' || backendSettings?.print_customer_copy === true) ||
-                         (localSettings?.printCustomerCopy ?? false),
+      printLogo: backendSettings?.print_logo !== undefined 
+        ? parseBoolean(backendSettings.print_logo)
+        : (localSettings?.printLogo ?? true),
+      printHeader: backendSettings?.print_header !== undefined 
+        ? parseBoolean(backendSettings.print_header)
+        : (localSettings?.printHeader ?? true),
+      printFooter: backendSettings?.print_footer !== undefined 
+        ? parseBoolean(backendSettings.print_footer)
+        : (localSettings?.printFooter ?? true),
+      printCopies: backendSettings?.print_copies !== undefined 
+        ? parseInt(backendSettings.print_copies) 
+        : (localSettings?.printCopies ?? 1),
+      autoPrint: backendSettings?.auto_print !== undefined 
+        ? parseBoolean(backendSettings.auto_print)
+        : (localSettings?.autoPrint ?? false),
+      printCustomerCopy: backendSettings?.print_customer_copy !== undefined 
+        ? parseBoolean(backendSettings.print_customer_copy)
+        : (localSettings?.printCustomerCopy ?? false),
     };
 
     return this.settings;
@@ -314,25 +319,34 @@ class PrinterService {
 
     // If outletId is provided, try to fetch outlet data and merge
     // Priority: Outlet data (name, address, phone) > Global settings > Default values
-    // Header/Footer: Always from global settings (same for all outlets)
+    // Header/Footer: Always from global settings (same for all outlets) - never from outlet data
     if (outletId) {
       const outletData = await this.getOutletData(outletId);
-      if (outletData && settingsFromBackend) {
+      
+      // Always use settingsFromBackend for header/footer (even if outlet data exists)
+      // Only merge outlet data for company info (name, address, phone, etc.)
+      if (settingsFromBackend) {
         // Merge: Outlet data takes priority for company info, but header/footer stay from settings
-        return {
-          ...settingsFromBackend,
-          // Company info from outlet (per outlet) - outlet data takes priority
-          company_name: outletData.name || settingsFromBackend.company_name,
-          company_address: outletData.address || settingsFromBackend.company_address,
-          company_phone: outletData.phone || settingsFromBackend.company_phone,
-          company_email: outletData.email || settingsFromBackend.company_email,
-          company_website: outletData.website || settingsFromBackend.company_website,
-          company_npwp: outletData.npwp || settingsFromBackend.company_npwp,
-          company_logo: outletData.logo || settingsFromBackend.company_logo,
-          // Header/Footer always from global settings (same for all outlets) - not overridden
-        };
+        if (outletData) {
+          return {
+            ...settingsFromBackend,
+            // Company info from outlet (per outlet) - outlet data takes priority
+            company_name: outletData.name || settingsFromBackend.company_name,
+            company_address: outletData.address || settingsFromBackend.company_address,
+            company_phone: outletData.phone || settingsFromBackend.company_phone,
+            company_email: outletData.email || settingsFromBackend.company_email,
+            company_website: outletData.website || settingsFromBackend.company_website,
+            company_npwp: outletData.npwp || settingsFromBackend.company_npwp,
+            company_logo: outletData.logo || settingsFromBackend.company_logo,
+            // Header/Footer always from global settings (same for all outlets) - not overridden
+          };
+        } else {
+          // No outlet data found (e.g., no permission), but still return settingsFromBackend with header/footer
+          return settingsFromBackend;
+        }
       } else if (outletData) {
         // If outlet data exists but no backend settings, merge with defaults
+        // This case should rarely happen, but we still preserve default header/footer
         return {
           ...defaultSettings,
           company_name: outletData.name || defaultSettings.company_name,
@@ -342,11 +356,13 @@ class PrinterService {
           company_website: outletData.website || defaultSettings.company_website,
           company_npwp: outletData.npwp || defaultSettings.company_npwp,
           company_logo: outletData.logo || defaultSettings.company_logo,
+          // Header/Footer from defaults (should try to get from backend first, but fallback if needed)
         };
       }
     }
 
     // Return settings from backend if available, otherwise defaults
+    // This ensures header/footer from global settings are always returned when available
     return settingsFromBackend || defaultSettings;
   }
 
