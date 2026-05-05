@@ -238,7 +238,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#e5e7eb',
     borderRadius: 8,
-    padding: 12,
+    paddingVertical: 9,
+    paddingHorizontal: 10,
   },
   selectedCustomer: {
     flexDirection: 'row',
@@ -249,17 +250,17 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   selectedName: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '600',
     color: '#111827',
-    marginBottom: 4,
+    marginBottom: 2,
   },
   selectedDetail: {
-    fontSize: 12,
+    fontSize: 11,
     color: '#6b7280',
   },
   placeholder: {
-    fontSize: 14,
+    fontSize: 13,
     color: '#9ca3af',
   },
   removeButton: {

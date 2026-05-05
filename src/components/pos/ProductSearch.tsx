@@ -72,7 +72,7 @@ const ProductSearch: React.FC<ProductSearchProps> = ({
       if (response.success && response.data) {
         let items: Product[] = [];
         let paginationData: any = null;
-        
+
         if (Array.isArray(response.data)) {
           items = response.data;
         } else if (response.data.data && Array.isArray(response.data.data)) {
@@ -85,7 +85,7 @@ const ProductSearch: React.FC<ProductSearchProps> = ({
         const sortedItems = (() => {
           const withStock: Product[] = [];
           const outOfStock: Product[] = [];
-          
+
           // Separate into two groups while preserving original order
           items.forEach(item => {
             const stock = item.stock_quantity || 0;
@@ -95,7 +95,7 @@ const ProductSearch: React.FC<ProductSearchProps> = ({
               outOfStock.push(item);
             }
           });
-          
+
           // Combine: with stock first, then out of stock (each group maintains original order)
           return [...withStock, ...outOfStock];
         })();
@@ -108,7 +108,7 @@ const ProductSearch: React.FC<ProductSearchProps> = ({
             // Separate existing products into groups
             const prevWithStock: Product[] = [];
             const prevOutOfStock: Product[] = [];
-            
+
             prev.forEach(item => {
               const stock = item.stock_quantity || 0;
               if (stock > 0) {
@@ -117,11 +117,11 @@ const ProductSearch: React.FC<ProductSearchProps> = ({
                 prevOutOfStock.push(item);
               }
             });
-            
+
             // Separate new items from sortedItems
             const newWithStock: Product[] = [];
             const newOutOfStock: Product[] = [];
-            
+
             sortedItems.forEach(item => {
               const stock = item.stock_quantity || 0;
               if (stock > 0) {
@@ -130,7 +130,7 @@ const ProductSearch: React.FC<ProductSearchProps> = ({
                 newOutOfStock.push(item);
               }
             });
-            
+
             // Combine: all with stock first, then all out of stock
             return [...prevWithStock, ...newWithStock, ...prevOutOfStock, ...newOutOfStock];
           });
@@ -141,7 +141,7 @@ const ProductSearch: React.FC<ProductSearchProps> = ({
           const currentPageNum = paginationData.current_page || page;
           const lastPageNum = paginationData.last_page || 1;
           const totalItems = paginationData.total || items.length;
-          
+
           setCurrentPage(currentPageNum);
           setTotal(totalItems);
           setHasMore(currentPageNum < lastPageNum);
@@ -169,6 +169,13 @@ const ProductSearch: React.FC<ProductSearchProps> = ({
     }
   }, [loadingMore, hasMore, loading, currentPage, loadProducts]);
 
+  // Initial load & search handling
+  useEffect(() => {
+    loadProducts(1, true);
+  }, [loadProducts, debouncedSearchQuery, refreshTrigger]);
+
+
+
   const handleBarcodeScan = (barcode: string) => {
     setShowScanner(false);
     if (onBarcodeSearch) {
@@ -178,7 +185,7 @@ const ProductSearch: React.FC<ProductSearchProps> = ({
 
   const renderProduct = useCallback(({ item }: { item: Product }) => {
     const isOutOfStock = (item.stock_quantity || 0) <= 0;
-    
+
     return (
       <TouchableOpacity
         style={styles.productCardWrapper}
@@ -192,7 +199,7 @@ const ProductSearch: React.FC<ProductSearchProps> = ({
               <Text style={styles.productName} numberOfLines={2}>
                 {item.name}
               </Text>
-              
+
               <View style={styles.priceContainer}>
                 <Text style={styles.productPrice} numberOfLines={1}>
                   {formatCurrency(item.selling_price)}
@@ -203,7 +210,7 @@ const ProductSearch: React.FC<ProductSearchProps> = ({
                   </Text>
                 )}
               </View>
-              
+
               {item.stock_quantity !== undefined && (
                 <View style={styles.stockContainer}>
                   <MaterialCommunityIcons
@@ -222,8 +229,17 @@ const ProductSearch: React.FC<ProductSearchProps> = ({
                   </Text>
                 </View>
               )}
+
+              {item.product_units && item.product_units.length > 0 && (
+                <View style={styles.unitsContainer}>
+                  <MaterialCommunityIcons name="layers-outline" size={12} color={theme.colors.primary[600]} />
+                  <Text style={styles.unitsText} numberOfLines={1}>
+                    Available: {item.product_units.map(u => u.unit.symbol || u.unit.name).join(', ')}
+                  </Text>
+                </View>
+              )}
             </View>
-            
+
             <View style={styles.buttonContainer}>
               <TouchableOpacity
                 style={[
@@ -257,7 +273,7 @@ const ProductSearch: React.FC<ProductSearchProps> = ({
       </TouchableOpacity>
     );
   }, [onAddToCart]);
-  
+
   // Products sudah di-filter via API, tidak perlu client-side filtering lagi
   const displayProducts = products;
 
@@ -286,7 +302,7 @@ const ProductSearch: React.FC<ProductSearchProps> = ({
           <MaterialCommunityIcons name="barcode-scan" size={20} color="#fff" />
         </TouchableOpacity>
       </View>
-      
+
       {/* Product Count Indicator */}
       {!loading && displayProducts.length > 0 && (
         <View style={styles.productCountContainer}>
@@ -296,64 +312,64 @@ const ProductSearch: React.FC<ProductSearchProps> = ({
         </View>
       )}
 
-        {loading && displayProducts.length === 0 ? (
-          <View style={styles.centerContainer}>
-            <LoadingSpinner message="Memuat produk..." />
-          </View>
-        ) : (
-          <FlatList
-            data={displayProducts}
-            renderItem={renderProduct}
-            keyExtractor={(item) => item.id.toString()}
-            numColumns={2}
-            columnWrapperStyle={styles.columnWrapper}
-            contentContainerStyle={[
-              styles.productList,
-              displayProducts.length === 0 && !loading && styles.emptyList,
-            ]}
-            refreshing={false}
-            onRefresh={() => {
-              setCurrentPage(1);
-              setHasMore(true);
-              loadProducts(1, true);
-            }}
-            onEndReached={loadMoreProducts}
-            onEndReachedThreshold={0.5}
-            // Performance optimizations for large lists
-            removeClippedSubviews={true}
-            maxToRenderPerBatch={20}
-            windowSize={10}
-            initialNumToRender={20}
-            updateCellsBatchingPeriod={50}
-            ListEmptyComponent={
-              !loading && !externalLoading ? (
-                <View style={styles.emptyContainer}>
-                  <EmptyState
-                    variant="empty"
-                    title={debouncedSearchQuery.trim() 
-                      ? 'Produk tidak ditemukan' 
-                      : 'Tidak ada produk tersedia'}
-                    description={debouncedSearchQuery.trim() 
-                      ? 'Coba gunakan kata kunci lain atau scan barcode produk'
-                      : 'Tidak ada produk yang tersedia saat ini'}
-                    showLottie={true}
-                  />
-                </View>
-              ) : null
-            }
-            ListFooterComponent={
-              loadingMore ? (
-                <View style={styles.loadMoreContainer}>
-                  <LoadingSpinner size={24} message="Memuat produk lebih banyak..." />
-                </View>
-              ) : hasMore && displayProducts.length > 0 ? (
-                <View style={styles.loadMoreContainer}>
-                  <Text style={styles.loadMoreHint}>Scroll ke bawah untuk memuat lebih banyak</Text>
-                </View>
-              ) : null
-            }
-          />
-        )}
+      {loading && displayProducts.length === 0 ? (
+        <View style={styles.centerContainer}>
+          <LoadingSpinner message="Memuat produk..." />
+        </View>
+      ) : (
+        <FlatList
+          data={displayProducts}
+          renderItem={renderProduct}
+          keyExtractor={(item) => item.id.toString()}
+          numColumns={2}
+          columnWrapperStyle={styles.columnWrapper}
+          contentContainerStyle={[
+            styles.productList,
+            displayProducts.length === 0 && !loading && styles.emptyList,
+          ]}
+          refreshing={false}
+          onRefresh={() => {
+            setCurrentPage(1);
+            setHasMore(true);
+            loadProducts(1, true);
+          }}
+          onEndReached={loadMoreProducts}
+          onEndReachedThreshold={0.5}
+          // Performance optimizations for large lists
+          removeClippedSubviews={true}
+          maxToRenderPerBatch={20}
+          windowSize={10}
+          initialNumToRender={20}
+          updateCellsBatchingPeriod={50}
+          ListEmptyComponent={
+            !loading && !externalLoading ? (
+              <View style={styles.emptyContainer}>
+                <EmptyState
+                  variant="empty"
+                  title={debouncedSearchQuery.trim()
+                    ? 'Produk tidak ditemukan'
+                    : 'Tidak ada produk tersedia'}
+                  description={debouncedSearchQuery.trim()
+                    ? 'Coba gunakan kata kunci lain atau scan barcode produk'
+                    : 'Tidak ada produk yang tersedia saat ini'}
+                  showLottie={true}
+                />
+              </View>
+            ) : null
+          }
+          ListFooterComponent={
+            loadingMore ? (
+              <View style={styles.loadMoreContainer}>
+                <LoadingSpinner size={24} message="Memuat produk lebih banyak..." />
+              </View>
+            ) : hasMore && displayProducts.length > 0 ? (
+              <View style={styles.loadMoreContainer}>
+                <Text style={styles.loadMoreHint}>Scroll ke bawah untuk memuat lebih banyak</Text>
+              </View>
+            ) : null
+          }
+        />
+      )}
 
       <BarcodeScanner
         visible={showScanner}
@@ -484,10 +500,25 @@ const styles = StyleSheet.create({
   stockContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: theme.spacing.xs / 2,
-    marginTop: theme.spacing.xs,
-    minHeight: 18,
+    gap: 4,
   },
+  unitsContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 4,
+    backgroundColor: theme.colors.primary[50],
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+    alignSelf: 'flex-start',
+  },
+  unitsText: {
+    fontSize: 10,
+    color: theme.colors.primary[700],
+    fontWeight: theme.fontWeights.medium,
+  },
+
   productStock: {
     fontSize: theme.fontSizes.xs,
     color: theme.commonColors.textSecondary,

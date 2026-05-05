@@ -15,7 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useAuth } from '../../contexts/AuthContext';
-import { apiService } from '../../services/api';
+import { apiService } from '../../services/api';    
 import { Product, Customer } from '../../types';
 import { formatCurrency, formatStockQuantity } from '../../utils/formatters';
 import { useToast } from '../../contexts/ToastContext';
@@ -35,6 +35,9 @@ import {
 } from '../../services/holdTransactionService';
 import { theme } from '../../constants/theme';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
+import UnitSelectionModal from '../../components/pos/UnitSelectionModal';
+import { ProductUnit } from '../../types';
+
 
 interface CartItem {
   product: Product;
@@ -42,6 +45,9 @@ interface CartItem {
   discount: number;
   subtotal: number;
   useWholesalePrice: boolean;
+  unit_id?: number | null;
+  unit?: any; // Unit details
+  conversion_factor?: number;
 }
 
 const POSScreen = () => {
@@ -68,10 +74,17 @@ const POSScreen = () => {
   } | null>(null);
   const [showClosingPrintConfirmation, setShowClosingPrintConfirmation] = useState(false);
   const [closingDataForPrint, setClosingDataForPrint] = useState<ClosingData | null>(null);
-  
+
+  // Unit Selection State
+  const [showUnitSelection, setShowUnitSelection] = useState(false);
+  const [tempProduct, setTempProduct] = useState<Product | null>(null);
+  const [tempQuantity, setTempQuantity] = useState(1);
+
+
+
   // Drawer animation
   const drawerSlideAnim = useRef(new Animated.Value(0)).current;
-  
+
   // Track last added product for toast notification
   const lastAddedProductRef = useRef<{
     productId: number;
@@ -120,15 +133,66 @@ const POSScreen = () => {
   };
 
   const getItemPrice = (item: CartItem): number => {
-    if (item.useWholesalePrice && item.product.wholesale_price > 0) {
-      return item.product.wholesale_price;
+    const unit = item.unit as ProductUnit | undefined;
+    const conversion = item.conversion_factor || 1;
+
+    if (item.useWholesalePrice) {
+      if (unit && unit.wholesale_price && Number(unit.wholesale_price) > 0) return Number(unit.wholesale_price);
+      if (item.product.wholesale_price > 0) return item.product.wholesale_price * conversion;
     }
-    return item.product.selling_price;
+
+    if (unit && unit.selling_price && Number(unit.selling_price) > 0) return Number(unit.selling_price);
+    return item.product.selling_price * conversion;
   };
 
-  const addToCart = (product: Product, quantity: number = 1) => {
-    const stockQuantity = product.stock_quantity || 0;
-    
+  const getItemPriceByMode = (item: CartItem, useWholesale: boolean): number => {
+    const unit = item.unit as ProductUnit | undefined;
+    const conversion = item.conversion_factor || 1;
+
+    if (useWholesale) {
+      if (unit && unit.wholesale_price && Number(unit.wholesale_price) > 0) return Number(unit.wholesale_price);
+      if (item.product.wholesale_price > 0) return item.product.wholesale_price * conversion;
+    }
+
+    if (unit && unit.selling_price && Number(unit.selling_price) > 0) return Number(unit.selling_price);
+    return item.product.selling_price * conversion;
+  };
+
+  const addToCart = (product: Product, quantity: number = 1, selectedUnit?: ProductUnit | null) => {
+    // If product has multiple units and no unit is selected, show selection modal
+    // Unless it was triggered by a specific barcode match (handled by caller passing selectedUnit)
+    if (selectedUnit === undefined && product.product_units && product.product_units.length > 0) {
+      setTempProduct(product);
+      setTempQuantity(quantity);
+      setShowUnitSelection(true);
+      return;
+    }
+
+    // Determine unit details
+    // If selectedUnit is null/undefined at this point, it means Base Unit
+    const conversionFactor = selectedUnit ? (Number(selectedUnit.conversion_factor) || 1) : 1;
+
+    const unitPrice = (selectedUnit && selectedUnit.selling_price && Number(selectedUnit.selling_price) > 0)
+      ? Number(selectedUnit.selling_price)
+      : (product.selling_price * conversionFactor);
+
+    const wholesalePrice = (selectedUnit && selectedUnit.wholesale_price && Number(selectedUnit.wholesale_price) > 0)
+      ? Number(selectedUnit.wholesale_price)
+      : (product.wholesale_price * conversionFactor);
+
+    // DEBUG: Show what is being added
+    toast.info(`Info Produk:
+Unit: ${selectedUnit?.unit?.name || 'Base'}
+Konversi: ${conversionFactor}
+Stok: ${Number(product.stock_quantity)}
+`);
+
+    // Check stock based on conversion
+    const stockQuantity = Number(product.stock_quantity) || 0;
+    // Calculate required base quantity: quantity * conversion
+    // e.g. 2 Boxes (conv 12) = 24 pcs required
+    const requiredBaseQuantity = quantity * conversionFactor;
+
     if (stockQuantity <= 0) {
       // Haptic feedback for error
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
@@ -137,55 +201,102 @@ const POSScreen = () => {
     }
 
     setCart((prevCart: CartItem[]) => {
-      const existingItem = prevCart.find(item => item.product.id === product.id);
-      const currentCartQuantity = existingItem ? existingItem.quantity : 0;
-      const totalQuantity = currentCartQuantity + quantity;
+      // Find existing item with SAME product ID and SAME unit configuration
+      // Align with Frontend V1 logic: Match by ProductUnit ID if available
+      const existingItem = prevCart.find(item =>
+        item.product.id === product.id &&
+        (
+          (selectedUnit && item.unit?.id === selectedUnit.id) ||
+          (!selectedUnit && !item.unit_id)
+        )
+      );
 
-      if (totalQuantity > stockQuantity) {
-        // Haptic feedback for warning
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-        toast.error(`Stok tidak mencukupi! Tersedia: ${formatStockQuantity(stockQuantity)}, diminta: ${formatStockQuantity(totalQuantity)}`);
-        return prevCart;
+      const currentCartQuantity = existingItem ? existingItem.quantity : 0;
+      // Calculate total required stock including what's already in cart
+      // We need to sum up ALL items of this product in cart (different units) to check total stock
+      const allItemsOfProduct = prevCart.filter(item => item.product.id === product.id);
+      const totalBaseUsedInCart = allItemsOfProduct.reduce((sum, item) => {
+        const itemConv = item.conversion_factor || 1;
+        return sum + (item.quantity * itemConv);
+      }, 0);
+
+      const newTotalBaseRequired = totalBaseUsedInCart + requiredBaseQuantity;
+
+
+      // Variable to track how much we will actually add
+      let quantityToAdd = quantity;
+
+      if (newTotalBaseRequired > stockQuantity) {
+        // Calculate remaining stock in base unit
+        const remainingStockBase = Math.max(0, stockQuantity - totalBaseUsedInCart);
+
+        // If there is some stock remaining, but less than requested
+        if (remainingStockBase > 0.0001) {
+          // Calculate max quantity for this specific unit
+          // Round down to 3 decimal places to avoid precision issues
+          const maxQtyForUnit = Math.floor((remainingStockBase / conversionFactor) * 1000) / 1000;
+
+          if (maxQtyForUnit > 0.0001) {
+            quantityToAdd = maxQtyForUnit;
+            // Haptic feedback for warning/adjustment
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+            toast.success(`⚠️ Stok terbatas. Menambahkan ${quantityToAdd} ${selectedUnit?.unit?.name || product.unit?.name || 'pcs'}`);
+          } else {
+            // Haptic feedback for warning
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+            toast.error(`Stok tidak mencukupi! Tersedia: ${formatStockQuantity(stockQuantity)} ${product.unit?.symbol || 'pcs'}`);
+            return prevCart;
+          }
+        } else {
+          // Haptic feedback for warning
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+          toast.error(`Stok tidak mencukupi! Tersedia: ${formatStockQuantity(stockQuantity)} ${product.unit?.symbol || 'pcs'}`);
+          return prevCart;
+        }
       }
 
       // Haptic feedback for success
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
       // Calculate new quantity after adding
-      const newQuantity = existingItem ? existingItem.quantity + quantity : quantity;
+      const newQuantity = existingItem ? existingItem.quantity + quantityToAdd : quantityToAdd;
 
       if (existingItem) {
-        const price = existingItem.useWholesalePrice && product.wholesale_price > 0
-          ? product.wholesale_price
-          : product.selling_price;
+        const price = existingItem.useWholesalePrice && wholesalePrice > 0
+          ? wholesalePrice
+          : unitPrice;
+
         const updatedCart = prevCart.map(item =>
-          item.product.id === product.id
+          (item.product.id === product.id && ((selectedUnit && item.unit?.id === selectedUnit.id) || (!selectedUnit && !item.unit_id)))
             ? {
-                ...item,
-                quantity: item.quantity + quantity,
-                subtotal: (item.quantity + quantity) * price - item.discount,
-              }
+              ...item,
+              quantity: item.quantity + quantityToAdd,
+              subtotal: (item.quantity + quantityToAdd) * price - item.discount,
+            }
             : item
         );
-        
+
         // Show toast notification
         showAddToCartToast(product.name, newQuantity);
         return updatedCart;
       } else {
-        const price = product.selling_price;
+        const targetUnitId = selectedUnit ? selectedUnit.unit_id : product.unit_id;
         const updatedCart = [
           ...prevCart,
           {
             product,
-            quantity,
+            quantity: quantityToAdd,
             discount: 0,
-            subtotal: quantity * price,
+            subtotal: quantityToAdd * unitPrice,
             useWholesalePrice: false,
+            unit_id: targetUnitId,
+            unit: selectedUnit || undefined,
+            conversion_factor: conversionFactor,
           },
         ];
-        
+
         // Show toast notification
-        showAddToCartToast(product.name, quantity);
+        showAddToCartToast(product.name, quantityToAdd);
         return updatedCart;
       }
     });
@@ -208,7 +319,7 @@ const POSScreen = () => {
     ) {
       // Same product added again, use the new quantity (which is already the total)
       toast.success(`${productName} berhasil ditambahkan (${quantity})`);
-      
+
       // Update ref
       lastAddedProductRef.current = {
         ...lastAddedProductRef.current,
@@ -217,11 +328,11 @@ const POSScreen = () => {
       (lastAddedProductRef.current as any).timestamp = now;
     } else {
       // New product or different product
-      const message = quantity > 1 
+      const message = quantity > 1
         ? `${productName} berhasil ditambahkan (${quantity})`
         : `${productName} berhasil ditambahkan`;
       toast.success(message);
-      
+
       // Store ref with timestamp
       lastAddedProductRef.current = {
         productId: 0,
@@ -236,27 +347,32 @@ const POSScreen = () => {
     const timeoutId = setTimeout(() => {
       lastAddedProductRef.current = null;
     }, 2000);
-    
+
     if (lastAddedProductRef.current) {
       lastAddedProductRef.current.timeoutId = timeoutId;
     }
   };
 
-  const updateQuantity = (productId: number, quantity: number) => {
+  const updateQuantity = (productId: number, quantity: number, unitId?: number | null) => {
     if (quantity < 0.001) {
       // Light haptic feedback for remove
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      removeFromCart(productId);
+      removeFromCart(productId, unitId);
       return;
     }
 
     setCart((prevCart: CartItem[]) => {
       return prevCart.map(item => {
-        if (item.product.id === productId) {
+        if (item.product.id === productId && (item.unit_id === unitId || (!item.unit_id && !unitId))) {
           const stockQuantity = item.product.stock_quantity || 0;
-          if (quantity > stockQuantity) {
+          const conversion = item.conversion_factor || 1;
+          const requiredStock = quantity * conversion;
+
+          if (requiredStock > stockQuantity) {
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-            toast.error(`Stok tidak mencukupi! Tersedia: ${formatStockQuantity(stockQuantity)}`);
+            toast.error(`Stok tidak mencukupi! Tersedia: ${formatStockQuantity(stockQuantity)} ${item.product.unit?.symbol || 'pcs'}`);
+            // Logic to cap quantity? For now just return item unchanged or cap it?
+            // Original logic returned item.
             return item;
           }
           // Light haptic feedback for quantity change
@@ -273,10 +389,10 @@ const POSScreen = () => {
     });
   };
 
-  const updateItemDiscount = (productId: number, discount: number) => {
+  const updateItemDiscount = (productId: number, discount: number, unitId?: number | null) => {
     setCart((prevCart: CartItem[]) => {
       return prevCart.map(item => {
-        if (item.product.id === productId) {
+        if (item.product.id === productId && (item.unit_id === unitId || (!item.unit_id && !unitId))) {
           const price = getItemPrice(item);
           const maxDiscount = price * item.quantity;
           const finalDiscount = Math.min(discount, maxDiscount);
@@ -291,18 +407,18 @@ const POSScreen = () => {
     });
   };
 
-  const removeFromCart = (productId: number) => {
-    setCart((prevCart: CartItem[]) => prevCart.filter(item => item.product.id !== productId));
+  const removeFromCart = (productId: number, unitId?: number | null) => {
+    setCart((prevCart: CartItem[]) => prevCart.filter(item =>
+      !(item.product.id === productId && (item.unit_id === unitId || (!item.unit_id && !unitId)))
+    ));
   };
 
-  const toggleItemPriceType = (productId: number) => {
+  const toggleItemPriceType = (productId: number, unitId?: number | null) => {
     setCart((prevCart: CartItem[]) => {
       return prevCart.map(item => {
-        if (item.product.id === productId) {
+        if (item.product.id === productId && (item.unit_id === unitId || (!item.unit_id && !unitId))) {
           const newUseWholesale = !item.useWholesalePrice;
-          const price = newUseWholesale && item.product.wholesale_price > 0
-            ? item.product.wholesale_price
-            : item.product.selling_price;
+          const price = getItemPriceByMode(item, newUseWholesale);
           return {
             ...item,
             useWholesalePrice: newUseWholesale,
@@ -371,7 +487,7 @@ const POSScreen = () => {
 
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       toast.success('Transaksi berhasil di-hold');
-      
+
       clearCart();
       loadHeldTransactions();
       setMobileDrawerTab('held');
@@ -408,7 +524,7 @@ const POSScreen = () => {
             setTotalDiscountInput(held.totalDiscount === 0 ? '0' : held.totalDiscount.toString());
             setIsMobileCartOpen(true);
             setMobileDrawerTab('cart');
-            
+
             // Hapus transaksi yang di-hold setelah di-recall
             await deleteHeldTransaction(heldId);
             loadHeldTransactions();
@@ -440,8 +556,15 @@ const POSScreen = () => {
     try {
       const response = await apiService.getProductByBarcode(barcode, outletId);
       if (response.success && response.data) {
+        // Handle wrapped response structure
         const product = response.data.product || response.data;
-        addToCart(product);
+        const matchedUnit = response.data.matchUnit || null;
+
+        // If matchedUnit is present, we need to adapt it to ProductUnit structure
+        // or just pass it if the structure matches.
+        // Backend returns matchedUnit which likely has: id, product_id, unit_id, conversion_factor, unit
+        // We pass it as selectedUnit
+        addToCart(product, 1, matchedUnit);
       } else {
         Alert.alert('Produk Tidak Ditemukan', 'Barcode tidak ditemukan dalam sistem');
       }
@@ -456,19 +579,19 @@ const POSScreen = () => {
   const handlePaymentComplete = useCallback(async () => {
     // Success haptic feedback
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    
+
     clearCart();
     setIsMobileCartOpen(false);
     setShowPaymentModal(false);
-    
+
     // Trigger product refresh to update stock after transaction
     // Cache invalidation is already handled in PaymentModal after transaction success
     // This will force ProductSearch to reload products with fresh stock data
     setProductRefreshTrigger(prev => prev + 1);
-    
+
     // Also reload held transactions in case any were recalled
     loadHeldTransactions();
-    
+
     // Show success message
     toast.success('Transaksi selesai. Siap untuk transaksi berikutnya.');
   }, [toast]);
@@ -479,7 +602,7 @@ const POSScreen = () => {
     const totalAmount = transactionData.total_amount || receiptData?.total || 0;
     // Get change_amount from transaction data or receiptData
     const changeAmount = transactionData.change_amount || receiptData?.change || 0;
-    
+
     // Store transaction info for print confirmation
     setTransactionForPrint({
       transactionNumber,
@@ -487,7 +610,7 @@ const POSScreen = () => {
       changeAmount,
       receiptData,
     });
-    
+
     // Show print confirmation modal after a short delay
     setTimeout(() => {
       setShowPrintConfirmation(true);
@@ -496,20 +619,20 @@ const POSScreen = () => {
 
   const handlePrintReceipt = useCallback(async () => {
     if (!transactionForPrint?.receiptData) return;
-    
+
     setShowPrintConfirmation(false);
-    
+
     try {
       // Import printerService dynamically
       const { printerService } = await import('../../services/printerService');
-      
+
       // Load printer settings
       await printerService.loadSettings();
-      
+
       // Print receipt
       const outletId = user?.outlet_id || user?.outlet?.id || null;
       const printSuccess = await printerService.printReceipt(transactionForPrint.receiptData, outletId);
-      
+
       if (printSuccess) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         toast.success('Struk berhasil dicetak');
@@ -519,11 +642,11 @@ const POSScreen = () => {
     } catch (printError: any) {
       console.error('Error printing receipt:', printError);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      
+
       // Show user-friendly error message
       const errorMessage = printError?.message || 'Gagal mencetak struk';
       toast.error(errorMessage);
-      
+
       // Show alert for more detailed error information
       if (errorMessage.includes('\n')) {
         setTimeout(() => {
@@ -549,7 +672,7 @@ const POSScreen = () => {
 
     try {
       const outletId = user?.outlet_id || user?.outlet?.id;
-      
+
       // Print closing receipt
       const printSuccess = await printerService.printClosingReceipt(
         closingDataForPrint,
@@ -602,7 +725,7 @@ const POSScreen = () => {
     // Still save closing record even if user skips printing
     try {
       const outletId = user?.outlet_id || user?.outlet?.id;
-      
+
       await apiService.saveClosing({
         outlet_id: outletId || 0,
         cashier_name: closingDataForPrint.cashier_name,
@@ -649,10 +772,10 @@ const POSScreen = () => {
 
               // Get last closing to filter transactions
               const lastClosingResponse = await apiService.getLastClosing(user.id, outletId);
-              const lastClosing = lastClosingResponse.success && lastClosingResponse.data 
-                ? lastClosingResponse.data 
+              const lastClosing = lastClosingResponse.success && lastClosingResponse.data
+                ? lastClosingResponse.data
                 : null;
-              
+
               // Use created_at from last closing as the cutoff point
               let lastClosingAt: string | null = null;
               if (lastClosing) {
@@ -668,9 +791,9 @@ const POSScreen = () => {
 
               if (response.success && response.data) {
                 const transactions = response.data.data || response.data || [];
-                
+
                 // Calculate totals
-                const totalRevenue = transactions.reduce((sum: number, t: any) => 
+                const totalRevenue = transactions.reduce((sum: number, t: any) =>
                   sum + (parseFloat(t.total_amount) || 0), 0
                 );
                 const totalTransactions = transactions.length;
@@ -680,7 +803,7 @@ const POSScreen = () => {
                 transactions.forEach((t: any) => {
                   const method = t.payment_method || 'cash';
                   const amount = parseFloat(t.total_amount) || 0;
-                  
+
                   if (!revenueByPayment[method]) {
                     revenueByPayment[method] = { amount: 0, count: 0 };
                   }
@@ -768,7 +891,7 @@ const POSScreen = () => {
 
       {/* Fullscreen Product Area */}
       <View style={styles.productArea}>
-        <ProductSearch  
+        <ProductSearch
           onAddToCart={addToCart}
           onBarcodeSearch={handleBarcodeSearch}
           loading={loading}
@@ -1124,7 +1247,25 @@ const POSScreen = () => {
           onSkip={handleClosingSkip}
         />
       )}
-    </View>
+
+
+      {/* Unit Selection Modal */}
+      <UnitSelectionModal
+        visible={showUnitSelection}
+        product={tempProduct}
+        onSelect={(unit) => {
+          setShowUnitSelection(false);
+          if (tempProduct) {
+            addToCart(tempProduct, tempQuantity, unit);
+            setTempProduct(null);
+          }
+        }}
+        onClose={() => {
+          setShowUnitSelection(false);
+          setTempProduct(null);
+        }}
+      />
+    </View >
   );
 };
 
@@ -1198,7 +1339,7 @@ const styles = StyleSheet.create({
   },
   drawerHeader: {
     backgroundColor: theme.commonColors.primary,
-    paddingTop: theme.spacing.base, 
+    paddingTop: theme.spacing.base,
     paddingHorizontal: theme.spacing.sm,
     paddingBottom: theme.spacing.sm,
   },

@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, Modal, TouchableOpacity, TextInput, ScrollView } from 'react-native';
+import { View, Text, StyleSheet, Modal, TouchableOpacity, TextInput, ScrollView, Alert } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import LottieView from 'lottie-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Customer, Product } from '../../types';
+import { Customer, Product, ProductUnit } from '../../types';
 import { apiService } from '../../services/api';
 import { formatCurrency } from '../../utils/formatters';
 import Button from '../common/Button';
@@ -17,7 +17,11 @@ interface CartItem {
   quantity: number;
   discount: number;
   subtotal: number;
+
   useWholesalePrice?: boolean;
+  unit_id?: number | null;
+  unit?: ProductUnit | null;
+  conversion_factor?: number;
 }
 
 interface PaymentModalProps {
@@ -64,6 +68,26 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
 
   const change = paidAmount - total;
 
+  const getCartItemUnitPrice = (item: CartItem): number => {
+    const conversion = item.conversion_factor || 1;
+    const unit = item.unit;
+
+    if (item.useWholesalePrice) {
+      if (unit && unit.wholesale_price && Number(unit.wholesale_price) > 0) {
+        return Number(unit.wholesale_price);
+      }
+      if (item.product.wholesale_price && item.product.wholesale_price > 0) {
+        return item.product.wholesale_price * conversion;
+      }
+    }
+
+    if (unit && unit.selling_price && Number(unit.selling_price) > 0) {
+      return Number(unit.selling_price);
+    }
+
+    return (item.product.selling_price || 0) * conversion;
+  };
+
   useEffect(() => {
     if (!visible) {
       // Reset when modal closes
@@ -93,14 +117,14 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
     const rounded50k = roundUpToNearest(total, 50000);
     const option2 = rounded50k > baseAmount ? rounded50k : roundUpToNearest(baseAmount + 50000, 10000);
     const rounded100k = roundUpToNearest(total, 100000);
-    const option3 = rounded100k > option2 
-      ? rounded100k 
+    const option3 = rounded100k > option2
+      ? rounded100k
       : roundUpToNearest(option2 + 50000, 10000);
-    
+
     const amounts = [baseAmount, option2, option3]
       .filter((amount, index, arr) => arr.indexOf(amount) === index)
       .sort((a, b) => a - b);
-    
+
     const finalAmounts: number[] = [amounts[0]];
     for (let i = 1; i < amounts.length && finalAmounts.length < 3; i++) {
       const diff = amounts[i] - finalAmounts[finalAmounts.length - 1];
@@ -110,12 +134,12 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
         finalAmounts.push(roundUpToNearest(finalAmounts[finalAmounts.length - 1] + 50000, 10000));
       }
     }
-    
+
     while (finalAmounts.length < 3) {
       const last = finalAmounts[finalAmounts.length - 1];
       finalAmounts.push(roundUpToNearest(last + 50000, 10000));
     }
-    
+
     return finalAmounts.slice(0, 3);
   };
 
@@ -137,10 +161,10 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
       const hours = String(now.getHours()).padStart(2, '0');
       const minutes = String(now.getMinutes()).padStart(2, '0');
       const seconds = String(now.getSeconds()).padStart(2, '0');
-      
+
       // Use item.subtotal directly like web version
       const subtotal = cart.reduce((sum, item) => sum + item.subtotal, 0);
-      
+
       const transactionDataPayload = {
         customer_id: customer?.id || null,
         payment_method: paymentMethod,
@@ -152,23 +176,21 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
         paid_amount: paidAmount,
         change_amount: change,
         items: cart.map(item => {
-          let unitPrice: number;
-          if (item.useWholesalePrice && item.product.wholesale_price && item.product.wholesale_price > 0) {
-            unitPrice = item.product.wholesale_price;
-          } else {
-            unitPrice = item.product.selling_price || 0;
-          }
-          
+          const conversion = item.conversion_factor || 1;
+          let unitPrice = getCartItemUnitPrice(item);
+
           if (!unitPrice || unitPrice <= 0) {
-            unitPrice = item.product.selling_price || 0;
+            unitPrice = (item.product.selling_price || 0) * conversion;
           }
-          
+
           return {
             product_id: item.product.id,
             quantity: item.quantity,
             unit_price: Number(unitPrice),
             discount_amount: item.discount || 0,
-            total_price: item.subtotal
+            total_price: item.subtotal,
+            unit_id: item.unit_id,
+            conversion_factor: conversion
           };
         }),
         notes: notes || null
@@ -178,24 +200,24 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
 
       if (response.success && response.data) {
         setTransactionData(response.data);
-        
+
         const transactionNumber = response.data.transaction_number || response.data.id;
-        
+
         // Show success toast
         let message = `Transaksi berhasil! No: ${transactionNumber}`;
-        
+
         // Show loyalty points if customer exists
         if (customer && response.data.customer) {
           const newPoints = response.data.customer.loyalty_points || customer.loyalty_points || 0;
           const oldPoints = customer.loyalty_points || 0;
           const pointsEarned = newPoints - oldPoints;
-          
+
           if (pointsEarned > 0) {
             message += `\n\nPelanggan mendapatkan ${pointsEarned} poin!`;
             message += `\nTotal poin sekarang: ${newPoints}`;
           }
         }
-        
+
         if (change > 0) {
           message += `\n\nKembalian: ${formatCurrency(change)}`;
         }
@@ -205,7 +227,7 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
         // Invalidate cache after successful transaction
         try {
           await cacheInvalidationService.invalidateAfterTransaction();
-          
+
           // Invalidate product stock for items sold
           const soldProductIds = cart.map(item => item.product.id);
           await cacheInvalidationService.invalidateProductStock(soldProductIds);
@@ -224,7 +246,7 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
           items: cart.map(item => ({
             name: item.product.name,
             quantity: item.quantity,
-            price: item.useWholesalePrice ? (item.product.wholesale_price || item.product.selling_price) : item.product.selling_price,
+            price: getCartItemUnitPrice(item),
             total: item.subtotal,
           })),
           subtotal: subtotal,
@@ -242,10 +264,10 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
 
         // Store receipt data
         setLoading(false);
-        
+
         // Close payment modal first
         onClose();
-        
+
         // Notify parent component about successful transaction
         // Parent will handle showing print confirmation modal
         if (onTransactionSuccess) {
@@ -259,7 +281,7 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
       console.error('Payment error:', error);
       const status = error.response?.status;
       const message = error.response?.data?.message || error.message || 'Gagal memproses pembayaran';
-      
+
       if (status === 401) {
         toast.error('Sesi telah berakhir, silakan login kembali');
       } else if (status === 403) {
@@ -273,7 +295,134 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
     }
   };
 
-  // Calculate subtotal from cart items (using item.subtotal like web)
+  const handleTempo = async () => {
+    // Validation: Customer is recommended for Tempo
+    if (!customer) {
+      Alert.alert(
+        'Konfirmasi',
+        'Transaksi Tempo tanpa pelanggan terpilih.\nLanjutkan sebagai "Tanpa Nama"?',
+        [
+          { text: 'Batal', style: 'cancel' },
+          {
+            text: 'Lanjut',
+            onPress: () => processTempoTransaction()
+          }
+        ]
+      );
+      return;
+    }
+    processTempoTransaction();
+  };
+
+  const processTempoTransaction = async () => {
+    setLoading(true);
+
+    try {
+      const now = new Date();
+      // Format as YYYY-MM-DDTHH:mm:ss
+      const year = now.getFullYear();
+      const month = String(now.getMonth() + 1).padStart(2, '0');
+      const day = String(now.getDate()).padStart(2, '0');
+      const hours = String(now.getHours()).padStart(2, '0');
+      const minutes = String(now.getMinutes()).padStart(2, '0');
+      const seconds = String(now.getSeconds()).padStart(2, '0');
+
+      const subtotal = cart.reduce((sum, item) => sum + item.subtotal, 0);
+
+      const transactionDataPayload = {
+        customer_id: customer?.id || null,
+        payment_method: paymentMethod === 'e_wallet' ? 'e_wallet' : paymentMethod, // Placeholder
+        transaction_date: `${year}-${month}-${day}T${hours}:${minutes}:${seconds}`,
+        subtotal: subtotal,
+        discount_amount: totalDiscount,
+        tax_amount: 0,
+        total_amount: total,
+        paid_amount: 0, // 0 for Tempo
+        change_amount: 0,
+        status: 'pending', // Important: Pending status
+        items: cart.map(item => {
+          const conversion = item.conversion_factor || 1;
+          let unitPrice = getCartItemUnitPrice(item);
+
+          if (!unitPrice || unitPrice <= 0) {
+            unitPrice = (item.product.selling_price || 0) * conversion;
+          }
+
+          return {
+            product_id: item.product.id,
+            quantity: item.quantity,
+            unit_price: Number(unitPrice),
+            discount_amount: item.discount || 0,
+            total_price: item.subtotal,
+            unit_id: item.unit_id,
+            conversion_factor: conversion
+          };
+        }),
+        notes: notes ? `${notes} (TEMPO)` : 'TEMPO / BELUM LUNAS'
+      };
+
+      const response = await apiService.createTransaction(transactionDataPayload);
+
+      if (response.success && response.data) {
+        setTransactionData(response.data);
+        const transactionNumber = response.data.transaction_number || response.data.id;
+
+        toast.success(`Transaksi Tempo Berhasil! No: ${transactionNumber}`);
+
+        // Invalidate cache
+        try {
+          await cacheInvalidationService.invalidateAfterTransaction();
+          const soldProductIds = cart.map(item => item.product.id);
+          await cacheInvalidationService.invalidateProductStock(soldProductIds);
+        } catch (error) {
+          console.error('Cache invalidation error', error);
+        }
+
+        // Prepare receipt data
+        const receiptData = {
+          transaction_id: transactionNumber,
+          date: new Date().toLocaleDateString('id-ID'),
+          time: new Date().toLocaleTimeString('id-ID'),
+          cashier_name: user?.name || 'Kasir',
+          customer_name: customer?.name || undefined,
+          items: cart.map(item => ({
+            name: item.product.name,
+            quantity: item.quantity,
+            price: getCartItemUnitPrice(item),
+            total: item.subtotal,
+          })),
+          subtotal: subtotal,
+          tax: 0,
+          discount: totalDiscount,
+          total: total,
+          payment_method: 'TEMPO',
+          paid_amount: 0,
+          change: 0,
+          company_name: 'KASIR POS SYSTEM',
+          company_address: 'Alamat Toko',
+          company_phone: 'Telp: -',
+          receipt_footer: 'TAGIHAN / BELUM LUNAS',
+        };
+
+        setLoading(false);
+        onClose();
+
+        if (onTransactionSuccess) {
+          onTransactionSuccess(response.data, receiptData);
+        }
+      } else {
+        toast.error(response.message || 'Gagal menyimpan transaksi tempo');
+        setLoading(false);
+      }
+    } catch (error: any) {
+      console.error('Tempo error:', error);
+      toast.error(error.message || 'Gagal menyimpan transaksi tempo');
+      setLoading(false);
+    }
+  };
+
+
+
   const subtotal = cart.reduce((sum, item) => sum + item.subtotal, 0);
   const itemDiscounts = cart.reduce((sum, item) => sum + (item.discount || 0), 0);
 
@@ -314,8 +463,8 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
             </TouchableOpacity>
           </View>
 
-          <ScrollView 
-            style={styles.content} 
+          <ScrollView
+            style={styles.content}
             contentContainerStyle={[styles.contentContainer, { paddingBottom: theme.spacing.base }]}
             showsVerticalScrollIndicator={true}
             nestedScrollEnabled={true}
@@ -459,6 +608,15 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
                 title="Batal"
                 onPress={onClose}
                 variant="secondary"
+                style={styles.footerButton}
+                disabled={loading || !!transactionData}
+              />
+            </View>
+            <View style={styles.buttonWrapper}>
+              <Button
+                title="Bayar Nanti"
+                onPress={handleTempo}
+                variant="warning"
                 style={styles.footerButton}
                 disabled={loading || !!transactionData}
               />
@@ -734,3 +892,4 @@ const styles = StyleSheet.create({
 });
 
 export default PaymentModal;
+

@@ -12,14 +12,17 @@ interface CartItem {
   subtotal?: number;
   total_price?: number;
   useWholesalePrice?: boolean;
+  unit_id?: number | null;
+  unit?: any;
+  conversion_factor?: number;
 }
 
 interface CartProps {
   items: CartItem[];
-  onUpdateQuantity: (productId: number, quantity: number) => void;
-  onUpdateDiscount: (productId: number, discount: number) => void;
-  onRemoveItem: (productId: number) => void;
-  onTogglePriceType: (productId: number) => void;
+  onUpdateQuantity: (productId: number, quantity: number, unitId?: number | null) => void;
+  onUpdateDiscount: (productId: number, discount: number, unitId?: number | null) => void;
+  onRemoveItem: (productId: number, unitId?: number | null) => void;
+  onTogglePriceType: (productId: number, unitId?: number | null) => void;
 }
 
 const Cart: React.FC<CartProps> = ({
@@ -29,32 +32,46 @@ const Cart: React.FC<CartProps> = ({
   onRemoveItem,
   onTogglePriceType
 }) => {
-  const [quantityInputs, setQuantityInputs] = useState<Record<number, string>>({});
-  const [discountInputs, setDiscountInputs] = useState<Record<number, string>>({});
+  const [quantityInputs, setQuantityInputs] = useState<Record<string, string>>({});
+  const [discountInputs, setDiscountInputs] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setQuantityInputs(prev => {
-      const updated: Record<number, string> = {};
+      const updated: Record<string, string> = {};
       items.forEach(item => {
-        updated[item.product.id] = item.quantity.toString();
+        const itemKey = `${item.product.id}_${item.unit_id || 'base'}`;
+        updated[itemKey] = item.quantity.toString();
       });
       return updated;
     });
 
     setDiscountInputs(prev => {
-      const updated: Record<number, string> = {};
+      const updated: Record<string, string> = {};
       items.forEach(item => {
-        updated[item.product.id] = (item.discount || 0) === 0 ? '' : (item.discount || 0).toString();
+        const itemKey = `${item.product.id}_${item.unit_id || 'base'}`;
+        updated[itemKey] = (item.discount || 0) === 0 ? '' : (item.discount || 0).toString();
       });
       return updated;
     });
   }, [items]);
 
   const getDisplayPrice = (item: CartItem): number => {
-    if (item.useWholesalePrice && item.product.wholesale_price && item.product.wholesale_price > 0) {
-      return item.product.wholesale_price;
+    // Check for custom unit price first
+    if (item.unit) {
+      if (item.useWholesalePrice && item.unit.wholesale_price && Number(item.unit.wholesale_price) > 0) {
+        return Number(item.unit.wholesale_price);
+      }
+      if (item.unit.selling_price && Number(item.unit.selling_price) > 0) {
+        return Number(item.unit.selling_price);
+      }
     }
-    return item.product.selling_price;
+
+    if (item.useWholesalePrice && item.product.wholesale_price && item.product.wholesale_price > 0) {
+      const conversion = item.conversion_factor || 1;
+      return item.product.wholesale_price * conversion;
+    }
+    const conversion = item.conversion_factor || 1;
+    return item.product.selling_price * conversion;
   };
 
   const hasWholesalePrice = (product: Product): boolean => {
@@ -62,15 +79,15 @@ const Cart: React.FC<CartProps> = ({
   };
 
   // Debounce refs untuk quantity changes
-  const quantityTimeoutRef = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
+  const quantityTimeoutRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
-  const handleQuantityChange = (productId: number, value: string) => {
+  const handleQuantityChange = (item: CartItem, itemKey: string, value: string) => {
     // Update input immediately for responsive UI
-    setQuantityInputs(prev => ({ ...prev, [productId]: value }));
+    setQuantityInputs(prev => ({ ...prev, [itemKey]: value }));
 
-    // Clear previous timeout for this product
-    if (quantityTimeoutRef.current[productId]) {
-      clearTimeout(quantityTimeoutRef.current[productId]);
+    // Clear previous timeout for this cart row
+    if (quantityTimeoutRef.current[itemKey]) {
+      clearTimeout(quantityTimeoutRef.current[itemKey]);
     }
 
     // Allow empty string for typing
@@ -80,15 +97,13 @@ const Cart: React.FC<CartProps> = ({
 
     const numValue = parseFloat(value);
     if (!isNaN(numValue) && numValue >= 0.001) {
-      const item = items.find(i => i.product.id === productId);
-      if (item) {
-        const stockQuantity = item.product.stock_quantity || 0;
-        if (numValue <= stockQuantity) {
-          // Debounce quantity update (300ms delay)
-          quantityTimeoutRef.current[productId] = setTimeout(() => {
-            onUpdateQuantity(productId, numValue);
-          }, 300);
-        }
+      const stockQuantity = item.product.stock_quantity || 0;
+      const conversion = item.conversion_factor || 1;
+      if (numValue * conversion <= stockQuantity) {
+        // Debounce quantity update (300ms delay)
+        quantityTimeoutRef.current[itemKey] = setTimeout(() => {
+          onUpdateQuantity(item.product.id, numValue, item.unit_id);
+        }, 300);
       }
     }
   };
@@ -104,51 +119,49 @@ const Cart: React.FC<CartProps> = ({
     };
   }, []);
 
-  const handleQuantityBlur = (productId: number, currentValue: string) => {
+  const handleQuantityBlur = (item: CartItem, itemKey: string, currentValue: string) => {
     // Clear any pending timeout
-    if (quantityTimeoutRef.current[productId]) {
-      clearTimeout(quantityTimeoutRef.current[productId]);
-      delete quantityTimeoutRef.current[productId];
+    if (quantityTimeoutRef.current[itemKey]) {
+      clearTimeout(quantityTimeoutRef.current[itemKey]);
+      delete quantityTimeoutRef.current[itemKey];
     }
 
     const numValue = parseFloat(currentValue);
-    const item = items.find(i => i.product.id === productId);
-
-    if (!item) return;
-
     const stockQuantity = item.product.stock_quantity || 0;
+    const conversion = item.conversion_factor || 1;
 
     if (isNaN(numValue) || numValue < 0.001) {
       // Set minimum quantity to 0.001
-      onUpdateQuantity(productId, 0.001);
-      setQuantityInputs(prev => ({ ...prev, [productId]: '0.001' }));
-    } else if (numValue > stockQuantity) {
-      onUpdateQuantity(productId, stockQuantity);
-      setQuantityInputs(prev => ({ ...prev, [productId]: stockQuantity.toString() }));
+      onUpdateQuantity(item.product.id, 0.001, item.unit_id);
+      setQuantityInputs(prev => ({ ...prev, [itemKey]: '0.001' }));
+    } else if (numValue * conversion > stockQuantity) {
+      const maxQty = Math.floor((stockQuantity / conversion) * 1000) / 1000;
+      onUpdateQuantity(item.product.id, maxQty, item.unit_id);
+      setQuantityInputs(prev => ({ ...prev, [itemKey]: maxQty.toString() }));
     } else {
       // Immediately update if value is valid
-      onUpdateQuantity(productId, numValue);
-      setQuantityInputs(prev => ({ ...prev, [productId]: numValue.toString() }));
+      onUpdateQuantity(item.product.id, numValue, item.unit_id);
+      setQuantityInputs(prev => ({ ...prev, [itemKey]: numValue.toString() }));
     }
   };
 
   // Debounce refs untuk discount changes
-  const discountTimeoutRef = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
+  const discountTimeoutRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
-  const handleDiscountChange = (productId: number, value: string) => {
+  const handleDiscountChange = (item: CartItem, itemKey: string, value: string) => {
     // Update input immediately for responsive UI
-    setDiscountInputs(prev => ({ ...prev, [productId]: value }));
+    setDiscountInputs(prev => ({ ...prev, [itemKey]: value }));
 
-    // Clear previous timeout for this product
-    if (discountTimeoutRef.current[productId]) {
-      clearTimeout(discountTimeoutRef.current[productId]);
+    // Clear previous timeout for this cart row
+    if (discountTimeoutRef.current[itemKey]) {
+      clearTimeout(discountTimeoutRef.current[itemKey]);
     }
 
     const numValue = parseInt(value);
     if (!isNaN(numValue) && numValue >= 0) {
       // Debounce discount update (300ms delay)
-      discountTimeoutRef.current[productId] = setTimeout(() => {
-        onUpdateDiscount(productId, numValue);
+      discountTimeoutRef.current[itemKey] = setTimeout(() => {
+        onUpdateDiscount(item.product.id, numValue, item.unit_id);
       }, 300);
     }
   };
@@ -164,21 +177,21 @@ const Cart: React.FC<CartProps> = ({
     };
   }, []);
 
-  const handleDiscountBlur = (productId: number, currentValue: string) => {
+  const handleDiscountBlur = (item: CartItem, itemKey: string, currentValue: string) => {
     // Clear any pending timeout
-    if (discountTimeoutRef.current[productId]) {
-      clearTimeout(discountTimeoutRef.current[productId]);
-      delete discountTimeoutRef.current[productId];
+    if (discountTimeoutRef.current[itemKey]) {
+      clearTimeout(discountTimeoutRef.current[itemKey]);
+      delete discountTimeoutRef.current[itemKey];
     }
 
     const numValue = parseInt(currentValue);
     if (isNaN(numValue) || numValue < 0 || currentValue === '') {
-      onUpdateDiscount(productId, 0);
-      setDiscountInputs(prev => ({ ...prev, [productId]: '' }));
+      onUpdateDiscount(item.product.id, 0, item.unit_id);
+      setDiscountInputs(prev => ({ ...prev, [itemKey]: '' }));
     } else {
       // Immediately update if value is valid
-      onUpdateDiscount(productId, numValue);
-      setDiscountInputs(prev => ({ ...prev, [productId]: numValue.toString() }));
+      onUpdateDiscount(item.product.id, numValue, item.unit_id);
+      setDiscountInputs(prev => ({ ...prev, [itemKey]: numValue.toString() }));
     }
   };
 
@@ -201,9 +214,10 @@ const Cart: React.FC<CartProps> = ({
       {items.map((item) => {
         const displayPrice = getDisplayPrice(item);
         const subtotal = item.subtotal || item.total_price || (item.quantity * displayPrice - (item.discount || 0));
+        const itemKey = `${item.product.id}_${item.unit_id || 'base'}`;
 
         return (
-          <View key={item.product.id} style={styles.cartItem}>
+          <View key={itemKey} style={styles.cartItem}>
             <View style={styles.itemHeader}>
               <View style={styles.itemInfo}>
                 <Text style={styles.itemName} numberOfLines={1}>
@@ -219,7 +233,7 @@ const Cart: React.FC<CartProps> = ({
                 </View>
                 {hasWholesalePrice(item.product) && (
                   <TouchableOpacity
-                    onPress={() => onTogglePriceType(item.product.id)}
+                    onPress={() => onTogglePriceType(item.product.id, item.unit_id)}
                     style={styles.togglePriceButton}
                   >
                     <Text style={styles.togglePriceText}>
@@ -232,7 +246,7 @@ const Cart: React.FC<CartProps> = ({
                 )}
               </View>
               <TouchableOpacity
-                onPress={() => onRemoveItem(item.product.id)}
+                onPress={() => onRemoveItem(item.product.id, item.unit_id)}
                 style={styles.removeButton}
               >
                 <Text style={styles.removeButtonText}>×</Text>
@@ -250,12 +264,12 @@ const Cart: React.FC<CartProps> = ({
                 <Text style={[
                   styles.stockText,
                   (item.product.stock_quantity || 0) <= 0 && styles.stockTextOut,
-                  item.quantity > (item.product.stock_quantity || 0) && styles.stockTextWarning
+                  item.quantity * (item.conversion_factor || 1) > (item.product.stock_quantity || 0) && styles.stockTextWarning
                 ]}>
                   Stok tersedia: {formatStockQuantity(item.product.stock_quantity)} {item.product.unit?.name || 'pcs'}
                 </Text>
               </View>
-              {item.quantity > (item.product.stock_quantity || 0) && (
+              {item.quantity * (item.conversion_factor || 1) > (item.product.stock_quantity || 0) && (
                 <Text style={styles.stockWarning}>
                   ⚠️ Jumlah melebihi stok tersedia
                 </Text>
@@ -267,8 +281,8 @@ const Cart: React.FC<CartProps> = ({
                 <TouchableOpacity
                   onPress={() => {
                     const newQuantity = Math.max(0.001, item.quantity - 1);
-                    onUpdateQuantity(item.product.id, newQuantity);
-                    setQuantityInputs(prev => ({ ...prev, [item.product.id]: newQuantity.toString() }));
+                    onUpdateQuantity(item.product.id, newQuantity, item.unit_id);
+                    setQuantityInputs(prev => ({ ...prev, [itemKey]: newQuantity.toString() }));
                   }}
                   style={[styles.qtyButton, item.quantity <= 0.001 && styles.qtyButtonDisabled]}
                   disabled={item.quantity <= 0.001}
@@ -280,45 +294,43 @@ const Cart: React.FC<CartProps> = ({
                     styles.quantityInput,
                     item.quantity > (item.product.stock_quantity || 0) && styles.quantityInputWarning
                   ]}
-                  value={quantityInputs[item.product.id] ?? item.quantity.toString()}
-                  onChangeText={(value) => handleQuantityChange(item.product.id, value)}
-                  onBlur={() => handleQuantityBlur(item.product.id, quantityInputs[item.product.id] || item.quantity.toString())}
+                  value={quantityInputs[itemKey] ?? item.quantity.toString()}
+                  onChangeText={(value) => handleQuantityChange(item, itemKey, value)}
+                  onBlur={() => handleQuantityBlur(item, itemKey, quantityInputs[itemKey] || item.quantity.toString())}
                   keyboardType="decimal-pad"
-                  placeholder={`Max: ${formatStockQuantity(item.product.stock_quantity)}`}
+                  placeholder={`Max: ${formatStockQuantity((item.product.stock_quantity || 0) / (item.conversion_factor || 1))}`}
                   placeholderTextColor={theme.colors.gray[400]}
                 />
                 <TouchableOpacity
                   onPress={() => {
                     const newQuantity = item.quantity + 1;
-                    onUpdateQuantity(item.product.id, newQuantity);
-                    setQuantityInputs(prev => ({ ...prev, [item.product.id]: newQuantity.toString() }));
+                    onUpdateQuantity(item.product.id, newQuantity, item.unit_id);
+                    setQuantityInputs(prev => ({ ...prev, [itemKey]: newQuantity.toString() }));
                   }}
                   style={[
                     styles.qtyButton,
-                    (item.product.stock_quantity || 0) <= item.quantity && styles.qtyButtonDisabled
+                    (item.product.stock_quantity || 0) <= item.quantity * (item.conversion_factor || 1) && styles.qtyButtonDisabled
                   ]}
-                  disabled={(item.product.stock_quantity || 0) <= item.quantity}
+                  disabled={(item.product.stock_quantity || 0) <= item.quantity * (item.conversion_factor || 1)}
                 >
                   <Text style={styles.qtyButtonText}>+</Text>
                 </TouchableOpacity>
-                <Text style={styles.unitText}>{item.product.unit?.name || 'pcs'}</Text>
+                <Text style={styles.unitText}>{item.unit?.unit?.name || item.product.unit?.name || 'pcs'}</Text>
               </View>
               <Text style={styles.itemTotal}>{formatCurrency(subtotal)}</Text>
             </View>
 
-            {(item.discount || 0) > 0 && (
-              <View style={styles.discountRow}>
-                <Text style={styles.discountLabel}>Diskon:</Text>
-                <TextInput
-                  style={styles.discountInput}
-                  value={discountInputs[item.product.id] ?? ((item.discount || 0) === 0 ? '' : (item.discount || 0).toString())}
-                  onChangeText={(value) => handleDiscountChange(item.product.id, value)}
-                  onBlur={() => handleDiscountBlur(item.product.id, discountInputs[item.product.id] || '0')}
-                  keyboardType="numeric"
-                  placeholder="0"
-                />
-              </View>
-            )}
+            <View style={styles.discountRow}>
+              <Text style={styles.discountLabel}>Diskon:</Text>
+              <TextInput
+                style={styles.discountInput}
+                value={discountInputs[itemKey] ?? ((item.discount || 0) === 0 ? '' : (item.discount || 0).toString())}
+                onChangeText={(value) => handleDiscountChange(item, itemKey, value)}
+                onBlur={() => handleDiscountBlur(item, itemKey, discountInputs[itemKey] || '0')}
+                keyboardType="numeric"
+                placeholder="0"
+              />
+            </View>
 
             <Text style={styles.calculationText}>
               {item.quantity} × {formatCurrency(displayPrice)}
@@ -545,25 +557,23 @@ const styles = StyleSheet.create({
   discountRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 6,
-    paddingTop: 6,
-    borderTopWidth: 1,
-    borderTopColor: '#f3f4f6',
+    marginBottom: 2,
+    paddingTop: 2,
   },
   discountLabel: {
-    fontSize: 11,
+    fontSize: 10,
     color: '#6b7280',
-    marginRight: 8,
+    marginRight: 6,
     fontWeight: '500',
   },
   discountInput: {
-    width: 70,
-    paddingVertical: 4,
-    paddingHorizontal: 8,
+    width: 60,
+    paddingVertical: 2,
+    paddingHorizontal: 6,
     borderWidth: 1,
     borderColor: '#e5e7eb',
     borderRadius: 6,
-    fontSize: 11,
+    fontSize: 10,
     backgroundColor: '#fff',
   },
   calculationText: {

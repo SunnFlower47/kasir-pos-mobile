@@ -1,12 +1,14 @@
 /**
  * Format currency to Indonesian Rupiah
+ * Uses comma thousands separator (10,000) without decimals
  */
 export const formatCurrency = (amount: number): string => {
-  return new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
+  // Format with comma separator (en-US), no decimals
+  const formatted = new Intl.NumberFormat('en-US', {
     minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
   }).format(amount);
+  return `Rp ${formatted}`;
 };
 
 /**
@@ -51,15 +53,15 @@ export const formatStockQuantity = (quantity: number | null | undefined): string
   if (quantity === null || quantity === undefined) {
     return '0';
   }
-  
+
   // Convert to number
   const numValue = Number(quantity);
-  
+
   // Handle NaN
   if (isNaN(numValue)) {
     return '0';
   }
-  
+
   // Use Intl.NumberFormat for safe formatting with proper decimal handling
   return new Intl.NumberFormat('id-ID', {
     minimumFractionDigits: 0,

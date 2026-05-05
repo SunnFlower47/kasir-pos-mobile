@@ -138,25 +138,25 @@ class PrinterService {
       autoScale: localSettings?.autoScale !== undefined ? localSettings.autoScale : true,
       paperSize: (localSettings?.paperSize as any) || '58mm',
       // Shared settings: prioritize backend, fallback to local, then defaults
-      fontSize: (backendSettings?.font_size as any) || 
-                (localSettings?.fontSize as any) || 
-                'normal',
-      printLogo: backendSettings?.print_logo !== undefined 
+      fontSize: (backendSettings?.font_size as any) ||
+        (localSettings?.fontSize as any) ||
+        'normal',
+      printLogo: backendSettings?.print_logo !== undefined
         ? parseBoolean(backendSettings.print_logo)
         : (localSettings?.printLogo ?? true),
-      printHeader: backendSettings?.print_header !== undefined 
+      printHeader: backendSettings?.print_header !== undefined
         ? parseBoolean(backendSettings.print_header)
         : (localSettings?.printHeader ?? true),
-      printFooter: backendSettings?.print_footer !== undefined 
+      printFooter: backendSettings?.print_footer !== undefined
         ? parseBoolean(backendSettings.print_footer)
         : (localSettings?.printFooter ?? true),
-      printCopies: backendSettings?.print_copies !== undefined 
-        ? parseInt(backendSettings.print_copies) 
+      printCopies: backendSettings?.print_copies !== undefined
+        ? parseInt(backendSettings.print_copies)
         : (localSettings?.printCopies ?? 1),
-      autoPrint: backendSettings?.auto_print !== undefined 
+      autoPrint: backendSettings?.auto_print !== undefined
         ? parseBoolean(backendSettings.auto_print)
         : (localSettings?.autoPrint ?? false),
-      printCustomerCopy: backendSettings?.print_customer_copy !== undefined 
+      printCustomerCopy: backendSettings?.print_customer_copy !== undefined
         ? parseBoolean(backendSettings.print_customer_copy)
         : (localSettings?.printCustomerCopy ?? false),
     };
@@ -290,7 +290,7 @@ class PrinterService {
       const response = await apiService.getSettings();
       if (response.success && response.data) {
         const { company } = this.flattenSettings(response.data);
-        
+
         if (company && Object.keys(company).length > 0) {
           settingsFromBackend = {
             company_name: company.company_name || defaultSettings.company_name,
@@ -322,7 +322,7 @@ class PrinterService {
     // Header/Footer: Always from global settings (same for all outlets) - never from outlet data
     if (outletId) {
       const outletData = await this.getOutletData(outletId);
-      
+
       // Always use settingsFromBackend for header/footer (even if outlet data exists)
       // Only merge outlet data for company info (name, address, phone, etc.)
       if (settingsFromBackend) {
@@ -381,6 +381,14 @@ class PrinterService {
   }
 
   /**
+   * Format price with comma as thousands separator, no decimals
+   * Examples: 10000 → 10,000 | 1500 → 1,500 | 50 → 50
+   */
+  private formatPrice(price: number): string {
+    return price.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  }
+
+  /**
    * Get line width based on paper size
    */
   private getLineWidth(paperSize: string): number {
@@ -406,6 +414,29 @@ class PrinterService {
   }
 
   /**
+   * Wrap text to specific width
+   */
+  private wrapText(text: string, width: number): string[] {
+    if (!text) return [];
+
+    const words = text.split(' ');
+    const lines: string[] = [];
+    let currentLine = words[0] || '';
+
+    for (let i = 1; i < words.length; i++) {
+      const word = words[i];
+      if (currentLine.length + 1 + word.length <= width) {
+        currentLine += ' ' + word;
+      } else {
+        lines.push(currentLine);
+        currentLine = word;
+      }
+    }
+    lines.push(currentLine);
+    return lines;
+  }
+
+  /**
    * Generate receipt content based on template
    */
   async generateReceipt(receiptData: ReceiptData): Promise<string> {
@@ -418,20 +449,23 @@ class PrinterService {
 
     // Generate receipt based on template
     let receipt = '';
-    
+
     switch (template) {
       case 'invoice':
         receipt = this.generateInvoiceTemplate(receiptData, settings);
         break;
       case 'detailed':
-        receipt = this.generateDetailedReceipt(receiptData, settings);
+        // Detailed uses thermal logic but with more info
+        receipt = this.generateThermalReceipt(receiptData, settings, true);
         break;
       case 'simple':
-        receipt = this.generateSimpleReceipt(receiptData, settings);
+        // Simple uses thermal logic with less info
+        receipt = this.generateThermalReceipt(receiptData, settings, false);
         break;
       case '58mm':
       default:
-        receipt = this.generate58mmReceipt(receiptData, settings);
+        // Default thermal receipt
+        receipt = this.generateThermalReceipt(receiptData, settings, true);
         break;
     }
 
@@ -439,530 +473,359 @@ class PrinterService {
   }
 
   /**
-   * Generate 58mm optimal template (plain text)
+   * Generate Thermal Receipt (58mm & 80mm)
+   * Adapts layout based on paper width
    */
-  private generate58mmReceipt(data: ReceiptData, settings: PrinterSettings): string {
+  private generateThermalReceipt(data: ReceiptData, settings: PrinterSettings, detailed: boolean): string {
     let receipt = '';
     const lineWidth = this.getLineWidth(settings.paperSize);
-    const separator = '='.repeat(lineWidth) + '\n';
-    const divider = '-'.repeat(lineWidth) + '\n';
 
-    // Header
+    // Styling constants
+    const separator = '-'.repeat(lineWidth) + '\n';
+    const thickSeparator = '='.repeat(lineWidth) + '\n';
+
+    // 1. Header Section
     if (settings.printHeader) {
-      receipt += separator;
-      
-      // Company name - centered and bold
+      // Company name - centered and bold (handled by printer command usually, but we center text here)
       if (data.company_name) {
-        const companyName = data.company_name.toUpperCase();
-        receipt += this.centerText(companyName, lineWidth) + '\n';
-        receipt += '\n'; // Extra spacing
+        receipt += this.centerText(data.company_name.toUpperCase(), lineWidth) + '\n';
       }
-      
-      // Company address - centered
+
+      // Company info
       if (data.company_address && data.company_address.trim()) {
-        // Split long address into multiple lines
         const addressLines = this.wrapText(data.company_address, lineWidth);
-        addressLines.forEach(line => {
-          receipt += this.centerText(line, lineWidth) + '\n';
-        });
+        addressLines.forEach(line => receipt += this.centerText(line, lineWidth) + '\n');
       }
-      
-      // Company phone - centered
+
       if (data.company_phone && data.company_phone.trim()) {
         receipt += this.centerText(data.company_phone, lineWidth) + '\n';
       }
-      
-      receipt += '\n'; // Extra spacing before divider
-      receipt += divider;
+
+      receipt += '\n'; // Spacer
     }
 
-    // Transaction Info
-    receipt += `No. Nota    : ${data.transaction_id}\n`;
-    receipt += `Tanggal     : ${data.date}\n`;
-    receipt += `Waktu       : ${data.time}\n`;
-    receipt += `Kasir       : ${data.cashier_name}\n`;
-    if (data.customer_name) {
-      receipt += `Customer    : ${data.customer_name}\n`;
-    }
-    receipt += divider;
+    receipt += thickSeparator;
 
-    // Items
-    if (data.items && data.items.length > 0) {
-      data.items.forEach((item, index) => {
-        // Item name - wrap if too long
-        const itemName = this.wrapText(item.name, lineWidth);
-        itemName.forEach((line, i) => {
-          receipt += line + '\n';
-        });
-        
-        // Quantity and price - aligned
-        const qtyStr = this.formatQuantity(item.quantity);
-        const priceStr = `Rp ${item.price.toLocaleString('id-ID')}`;
-        const totalStr = `Rp ${item.total.toLocaleString('id-ID')}`;
-        receipt += `${qtyStr.padStart(3)} x ${priceStr.padEnd(12)} = ${totalStr}\n`;
-        
-        // Add spacing between items (except last)
-        if (index < data.items.length - 1) {
-          receipt += '\n';
-        }
-      });
-    }
-
-    receipt += divider;
-
-    // Totals
-    receipt += `Subtotal    : Rp ${data.subtotal.toLocaleString('id-ID').padStart(12)}\n`;
-    if (data.discount > 0) {
-      receipt += `Diskon      : Rp ${data.discount.toLocaleString('id-ID').padStart(12)}\n`;
-    }
-    if (data.tax > 0) {
-      receipt += `Pajak       : Rp ${data.tax.toLocaleString('id-ID').padStart(12)}\n`;
-    }
-    receipt += separator;
-    receipt += `TOTAL       : Rp ${data.total.toLocaleString('id-ID').padStart(12)}\n`;
-    receipt += separator;
-
-    // Payment
-    const paymentMethodLabel = data.payment_method === 'cash' ? 'Tunai' : 
-                               data.payment_method === 'transfer' ? 'Transfer' :
-                               data.payment_method === 'qris' ? 'QRIS' :
-                               data.payment_method === 'ewallet' ? 'E-Wallet' : 
-                               data.payment_method;
-    receipt += `Bayar (${paymentMethodLabel.padEnd(8)}) : Rp ${data.paid_amount.toLocaleString('id-ID').padStart(12)}\n`;
-    if (data.change > 0) {
-      receipt += `Kembali     : Rp ${data.change.toLocaleString('id-ID').padStart(12)}\n`;
-    }
-
-    // Footer
-    if (settings.printFooter) {
-      receipt += divider;
-      if (data.receipt_footer && data.receipt_footer.trim()) {
-        const footerLines = this.wrapText(data.receipt_footer, lineWidth);
-        footerLines.forEach(line => {
-          receipt += this.centerText(line, lineWidth) + '\n';
-        });
+    // 2. Transaction Details
+    if (detailed) {
+      receipt += `NO. NOTA : ${data.transaction_id}\n`;
+      receipt += `TANGGAL  : ${data.date} ${data.time}\n`;
+      receipt += `KASIR    : ${data.cashier_name.toUpperCase()}\n`;
+      if (data.customer_name) {
+        receipt += `CUSTOMER : ${data.customer_name.toUpperCase()}\n`;
       }
-      receipt += '\n';
-      receipt += this.centerText(new Date().toLocaleString('id-ID'), lineWidth) + '\n';
+    } else {
+      // Simple version
+      receipt += `No: ${data.transaction_id} | ${data.date}\n`;
+      receipt += `Kasir: ${data.cashier_name.substring(0, 15)}\n`;
     }
+
     receipt += separator;
 
-    return receipt;
-  }
+    // 3. Items List
+    if (data.items && data.items.length > 0) {
+      data.items.forEach((item) => {
+        // Item Name
+        const itemNameLines = this.wrapText(item.name, lineWidth);
+        itemNameLines.forEach(line => receipt += line + '\n');
 
-  /**
-   * Wrap text to fit line width
-   */
-  private wrapText(text: string, width: number): string[] {
-    if (text.length <= width) return [text];
-    const words = text.split(' ');
-    const lines: string[] = [];
-    let currentLine = '';
+        // Qty x Price = Total
+        // Format: "  2 x 15,000        30,000"
+        const qtyStr = this.formatQuantity(item.quantity) + ' x';
+        const priceStr = this.formatPrice(item.price);
+        const totalStr = this.formatPrice(item.total);
 
-    words.forEach(word => {
-      if ((currentLine + word).length <= width) {
-        currentLine += (currentLine ? ' ' : '') + word;
-      } else {
-        if (currentLine) {
-          lines.push(currentLine);
-        }
-        // If single word is longer than width, truncate it
-        if (word.length > width) {
-          lines.push(word.substring(0, width));
-          currentLine = word.substring(width);
+        // Calculate dynamic spacing
+        const leftPart = `  ${qtyStr} ${priceStr}`;
+        const rightPart = totalStr;
+        const spacesRequired = lineWidth - leftPart.length - rightPart.length;
+
+        if (spacesRequired > 0) {
+          receipt += leftPart + ' '.repeat(spacesRequired) + rightPart + '\n';
         } else {
-          currentLine = word;
+          // Fallback if numbers are huge: print on next line
+          receipt += leftPart + '\n';
+          receipt += this.alignRight(rightPart, lineWidth) + '\n';
         }
+      });
+    }
+
+    receipt += separator;
+
+    // 4. Totals Calculation
+    const formatRow = (label: string, value: string) => {
+      const labelPart = label;
+      const valuePart = value;
+      const space = lineWidth - labelPart.length - valuePart.length;
+      return labelPart + ' '.repeat(Math.max(0, space)) + valuePart + '\n';
+    };
+
+    receipt += formatRow('SUBTOTAL', this.formatPrice(data.subtotal));
+
+    if (data.discount > 0) {
+      receipt += formatRow('DISKON', `-${this.formatPrice(data.discount)}`);
+    }
+
+    if (data.tax > 0) {
+      receipt += formatRow('PAJAK', this.formatPrice(data.tax));
+    }
+
+    receipt += thickSeparator;
+
+    // Grand Total (Big & Bold conceptually)
+    const totalLabel = 'TOTAL';
+    const totalValue = `Rp ${this.formatPrice(data.total)}`;
+    // Center the total line for emphasis or standard right align
+    // Let's go with standard aligned but surrounded by lines
+    receipt += formatRow(totalLabel, totalValue);
+
+    receipt += thickSeparator;
+
+    // 5. Payment details
+    const paymentMethodMap: Record<string, string> = {
+      'cash': 'TUNAI',
+      'transfer': 'TRANSFER',
+      'qris': 'QRIS',
+      'ewallet': 'E-WALLET'
+    };
+    const paymentLabel = paymentMethodMap[data.payment_method] || data.payment_method.toUpperCase();
+
+    receipt += formatRow(`BAYAR (${paymentLabel})`, this.formatPrice(data.paid_amount));
+
+    if (data.change > 0) {
+      receipt += formatRow('KEMBALI', this.formatPrice(data.change));
+    }
+
+    // 6. Footer
+    receipt += '\n';
+    if (settings.printFooter) {
+      // Custom footer message
+      if (data.receipt_footer && data.receipt_footer.trim()) {
+        const footerLines = this.wrapText(data.receipt_footer, lineWidth);
+        footerLines.forEach(line => receipt += this.centerText(line, lineWidth) + '\n');
+        receipt += '\n';
       }
+
+      // Thank you message
+      receipt += this.centerText('TERIMA KASIH', lineWidth) + '\n';
+
+      // Timestamp
+      receipt += '\n';
+      receipt += this.centerText(this.formatDate(new Date()), lineWidth) + '\n';
+    }
+    receipt += '\n\n'; // Feed padding
+
+    return receipt;
+  }
+
+  // Helper for right alignment
+  private alignRight(text: string, width: number): string {
+    const spaces = width - text.length;
+    return ' '.repeat(Math.max(0, spaces)) + text;
+  }
+
+  // Helper for date formatting
+  private formatDate(date: Date): string {
+    return date.toLocaleString('id-ID', {
+      day: '2-digit', month: '2-digit', year: 'numeric',
+      hour: '2-digit', minute: '2-digit'
     });
-
-    if (currentLine) {
-      lines.push(currentLine);
-    }
-
-    return lines.length > 0 ? lines : [text.substring(0, width)];
   }
 
   /**
-   * Generate simple template
-   */
-  private generateSimpleReceipt(data: ReceiptData, settings: PrinterSettings): string {
-    let receipt = '';
-    const lineWidth = this.getLineWidth(settings.paperSize);
-    const separator = '='.repeat(lineWidth) + '\n';
-    const divider = '-'.repeat(lineWidth) + '\n';
-
-    receipt += separator;
-    if (settings.printHeader) {
-      // Company name - centered
-      if (data.company_name) {
-        receipt += this.centerText(data.company_name.toUpperCase(), lineWidth) + '\n';
-        receipt += '\n';
-      }
-      
-      // Company address - centered
-      if (data.company_address && data.company_address.trim()) {
-        const addressLines = this.wrapText(data.company_address, lineWidth);
-        addressLines.forEach(line => {
-          receipt += this.centerText(line, lineWidth) + '\n';
-        });
-      }
-      
-      // Company phone - centered
-      if (data.company_phone && data.company_phone.trim()) {
-        receipt += this.centerText(data.company_phone, lineWidth) + '\n';
-      }
-      
-      receipt += '\n';
-      receipt += divider;
-    }
-    receipt += `No. Nota    : ${data.transaction_id}\n`;
-    receipt += `Tanggal     : ${data.date}\n`;
-    receipt += `Waktu       : ${data.time}\n`;
-    receipt += `Kasir       : ${data.cashier_name}\n`;
-    if (data.customer_name) {
-      receipt += `Customer    : ${data.customer_name}\n`;
-    }
-    receipt += divider;
-
-    if (data.items && data.items.length > 0) {
-      data.items.forEach((item, index) => {
-        const itemName = this.wrapText(item.name, lineWidth);
-        itemName.forEach(line => {
-          receipt += line + '\n';
-        });
-        const qtyStr = this.formatQuantity(item.quantity);
-        const priceStr = `Rp ${item.price.toLocaleString('id-ID')}`;
-        const totalStr = `Rp ${item.total.toLocaleString('id-ID')}`;
-        receipt += `${qtyStr.padStart(3)} x ${priceStr.padEnd(12)} = ${totalStr}\n`;
-        if (index < data.items.length - 1) {
-          receipt += '\n';
-        }
-      });
-    }
-
-    receipt += divider;
-    receipt += `Subtotal    : Rp ${data.subtotal.toLocaleString('id-ID').padStart(12)}\n`;
-    if (data.discount > 0) {
-      receipt += `Diskon      : Rp ${data.discount.toLocaleString('id-ID').padStart(12)}\n`;
-    }
-    if (data.tax > 0) {
-      receipt += `Pajak       : Rp ${data.tax.toLocaleString('id-ID').padStart(12)}\n`;
-    }
-    receipt += separator;
-    receipt += `TOTAL       : Rp ${data.total.toLocaleString('id-ID').padStart(12)}\n`;
-    receipt += divider;
-    receipt += `Bayar       : Rp ${data.paid_amount.toLocaleString('id-ID').padStart(12)}\n`;
-    if (data.change > 0) {
-      receipt += `Kembali     : Rp ${data.change.toLocaleString('id-ID').padStart(12)}\n`;
-    }
-    const paymentMethodLabel = data.payment_method === 'cash' ? 'Tunai' : 
-                               data.payment_method === 'transfer' ? 'Transfer' :
-                               data.payment_method === 'qris' ? 'QRIS' :
-                               data.payment_method === 'ewallet' ? 'E-Wallet' : 
-                               data.payment_method;
-    receipt += `Metode      : ${paymentMethodLabel}\n`;
-    receipt += divider;
-
-    if (settings.printFooter) {
-      receipt += '\n';
-      if (data.receipt_footer && data.receipt_footer.trim()) {
-        const footerLines = this.wrapText(data.receipt_footer, lineWidth);
-        footerLines.forEach(line => {
-          receipt += this.centerText(line, lineWidth) + '\n';
-        });
-      }
-      receipt += '\n';
-      receipt += this.centerText(new Date().toLocaleString('id-ID'), lineWidth) + '\n';
-    }
-    receipt += separator;
-
-    return receipt;
-  }
-
-  /**
-   * Generate detailed template
-   */
-  private generateDetailedReceipt(data: ReceiptData, settings: PrinterSettings): string {
-    let receipt = '';
-    const lineWidth = this.getLineWidth(settings.paperSize);
-    const separator = '='.repeat(lineWidth) + '\n';
-    const divider = '-'.repeat(lineWidth) + '\n';
-
-    receipt += separator;
-    if (settings.printHeader) {
-      // Company name - centered
-      if (data.company_name) {
-        receipt += this.centerText(data.company_name.toUpperCase(), lineWidth) + '\n';
-        receipt += '\n';
-      }
-      
-      // Company address - centered
-      if (data.company_address && data.company_address.trim()) {
-        const addressLines = this.wrapText(data.company_address, lineWidth);
-        addressLines.forEach(line => {
-          receipt += this.centerText(line, lineWidth) + '\n';
-        });
-      }
-      
-      // Company phone - centered
-      if (data.company_phone && data.company_phone.trim()) {
-        receipt += this.centerText(data.company_phone, lineWidth) + '\n';
-      }
-      
-      receipt += '\n';
-      receipt += separator;
-      receipt += '\n';
-    }
-    
-    // Title - centered
-    receipt += this.centerText('BUKTI TRANSAKSI', lineWidth) + '\n';
-    receipt += '\n';
-    receipt += separator;
-    const labelWidth = Math.min(18, Math.floor(lineWidth * 0.4));
-    const valueWidth = lineWidth - labelWidth - 2;
-    
-    receipt += `Nomor Transaksi`.padEnd(labelWidth) + `: ${data.transaction_id}\n`;
-    receipt += `Tanggal`.padEnd(labelWidth) + `: ${data.date}\n`;
-    receipt += `Waktu`.padEnd(labelWidth) + `: ${data.time}\n`;
-    receipt += `Kasir`.padEnd(labelWidth) + `: ${data.cashier_name}\n`;
-    if (data.customer_name) {
-      receipt += `Pelanggan`.padEnd(labelWidth) + `: ${data.customer_name}\n`;
-    }
-    receipt += separator;
-    receipt += '\n';
-
-    receipt += this.centerText('DETAIL ITEM', lineWidth) + '\n';
-    receipt += divider;
-    
-    // Table header - adjust column widths based on paper size
-    const nameColWidth = Math.floor(lineWidth * 0.5);
-    const qtyColWidth = 6;
-    const priceColWidth = Math.floor((lineWidth - nameColWidth - qtyColWidth - 4) / 2);
-    const totalColWidth = lineWidth - nameColWidth - qtyColWidth - priceColWidth - 4;
-    
-    receipt += 'Nama Barang'.padEnd(nameColWidth) + 
-               'Qty'.padStart(qtyColWidth) + 
-               'Harga'.padStart(priceColWidth) + 
-               'Total'.padStart(totalColWidth) + '\n';
-    receipt += divider;
-    
-    if (data.items && data.items.length > 0) {
-      data.items.forEach((item, index) => {
-        // Item name - wrap if needed
-        const itemNameLines = this.wrapText(item.name, nameColWidth);
-        const qtyStr = this.formatQuantity(item.quantity);
-        const priceStr = `Rp ${item.price.toLocaleString('id-ID')}`;
-        const totalStr = `Rp ${item.total.toLocaleString('id-ID')}`;
-        
-        itemNameLines.forEach((nameLine, i) => {
-          if (i === 0) {
-            // First line with qty, price, total
-            receipt += nameLine.padEnd(nameColWidth) + 
-                       qtyStr.padStart(qtyColWidth) + 
-                       priceStr.padStart(priceColWidth) + 
-                       totalStr.padStart(totalColWidth) + '\n';
-          } else {
-            // Additional lines (wrapped name)
-            receipt += nameLine.padEnd(nameColWidth) + '\n';
-          }
-        });
-        
-        if (index < data.items.length - 1) {
-          receipt += '\n';
-        }
-      });
-    }
-
-    receipt += divider;
-    receipt += `Subtotal`.padEnd(labelWidth) + `: Rp ${data.subtotal.toLocaleString('id-ID').padStart(valueWidth - 4)}\n`;
-    if (data.discount > 0) {
-      receipt += `Diskon`.padEnd(labelWidth) + `: Rp ${data.discount.toLocaleString('id-ID').padStart(valueWidth - 4)}\n`;
-    }
-    if (data.tax > 0) {
-      receipt += `Pajak`.padEnd(labelWidth) + `: Rp ${data.tax.toLocaleString('id-ID').padStart(valueWidth - 4)}\n`;
-    }
-    receipt += divider;
-    receipt += `TOTAL BAYAR`.padEnd(labelWidth) + `: Rp ${data.total.toLocaleString('id-ID').padStart(valueWidth - 4)}\n`;
-    receipt += divider;
-    
-    const paymentMethodLabel = data.payment_method === 'cash' ? 'Tunai' : 
-                               data.payment_method === 'transfer' ? 'Transfer' :
-                               data.payment_method === 'qris' ? 'QRIS' :
-                               data.payment_method === 'ewallet' ? 'E-Wallet' : 
-                               data.payment_method;
-    receipt += `Dibayar (${paymentMethodLabel})`.padEnd(labelWidth) + `: Rp ${data.paid_amount.toLocaleString('id-ID').padStart(valueWidth - 4)}\n`;
-    if (data.change > 0) {
-      receipt += `Kembalian`.padEnd(labelWidth) + `: Rp ${data.change.toLocaleString('id-ID').padStart(valueWidth - 4)}\n`;
-    }
-    receipt += separator;
-    receipt += '\n';
-
-    if (settings.printFooter) {
-      if (data.receipt_footer && data.receipt_footer.trim()) {
-        const footerLines = this.wrapText(data.receipt_footer, lineWidth);
-        footerLines.forEach(line => {
-          receipt += this.centerText(line, lineWidth) + '\n';
-        });
-      }
-      receipt += '\n';
-      receipt += this.centerText(`Cetak: ${new Date().toLocaleString('id-ID')}`, lineWidth) + '\n';
-    }
-    receipt += separator;
-
-    return receipt;
-  }
-
-  /**
-   * Generate invoice template (HTML format)
+   * Generate invoice template (Modern HTML format)
    */
   private generateInvoiceTemplate(data: ReceiptData, settings: PrinterSettings): string {
-    // Map fontSize to actual pixel sizes
-    const fontSize = settings.fontSize === 'small' ? '10px' : settings.fontSize === 'large' ? '14px' : '12px';
-    const headingFontSize = settings.fontSize === 'small' ? '20px' : settings.fontSize === 'large' ? '28px' : '24px';
-    const titleFontSize = settings.fontSize === 'small' ? '16px' : settings.fontSize === 'large' ? '22px' : '18px';
-    
-    // Invoice template uses A4 landscape
-    const pageSize = 'A4 landscape';
-    
+    const fontSize = settings.fontSize === 'small' ? '12px' : settings.fontSize === 'large' ? '16px' : '14px';
+
     return `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
   <style>
-    @media print {
-      @page {
-        size: ${pageSize};
-        margin: 15mm;
-      }
-    }
+    @page { size: A4; margin: 0; }
     body {
-      font-family: Arial, sans-serif;
-      font-size: ${fontSize};
+      font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
       margin: 0;
+      padding: 40px;
+      color: #333;
+      font-size: ${fontSize};
+      line-height: 1.5;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 40px;
+      border-bottom: 2px solid #eee;
+      padding-bottom: 20px;
+    }
+    .company-details h1 {
+      color: #2c3e50;
+      margin: 0 0 5px;
+      font-size: 24px;
+      text-transform: uppercase;
+    }
+    .invoice-title {
+      text-align: right;
+    }
+    .invoice-title h2 {
+      margin: 0;
+      color: #beccda;
+      font-size: 32px;
+      text-transform: uppercase;
+      letter-spacing: 2px;
+    }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: auto auto;
+      gap: 5px 20px;
+      margin-top: 10px;
+      text-align: right;
+    }
+    .meta-label { font-weight: bold; color: #7f8c8d; }
+    
+    .customer-section {
+      margin-bottom: 30px;
+      background: #f8f9fa;
       padding: 20px;
-      line-height: 1.6;
+      border-radius: 8px;
     }
-    .invoice-container {
-      max-width: 297mm;
-      margin: 0 auto;
-      background: white;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      margin-bottom: 20px;
-    }
-    th, td {
-      border: 1px solid #ddd;
-      padding: 8px;
-      text-align: left;
-    }
+    
+    table { width: 100%; border-collapse: collapse; margin-bottom: 30px; }
     th {
-      background-color: #f5f5f5;
-      font-weight: bold;
+      background: #2c3e50;
+      color: white;
+      text-align: left;
+      padding: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      font-size: 12px;
+    }
+    td {
+      padding: 12px;
+      border-bottom: 1px solid #eee;
+    }
+    .text-right { text-align: right; }
+    .text-center { text-align: center; }
+    
+    .totals-section {
+      width: 300px;
+      margin-left: auto;
     }
     .total-row {
-      border-top: 2px solid #000;
+      display: flex;
+      justify-content: space-between;
+      padding: 8px 0;
+    }
+    .grand-total {
+      border-top: 2px solid #2c3e50;
+      border-bottom: 2px solid #2c3e50;
+      padding: 15px 0;
+      margin-top: 10px;
       font-weight: bold;
-      font-size: ${parseInt(fontSize) + 2}px;
+      font-size: 1.2em;
+      color: #2c3e50;
+    }
+    
+    .footer {
+      margin-top: 50px;
+      text-align: center;
+      color: #7f8c8d;
+      font-size: 12px;
+      border-top: 1px solid #eee;
+      padding-top: 20px;
     }
   </style>
 </head>
 <body>
-  <div class="invoice-container">
-    ${settings.printHeader ? `
-    <div style="text-align: center; margin-bottom: 40px; border-bottom: 3px solid #000; padding-bottom: 25px;">
-      ${data.company_name ? `<h1 style="margin: 0 0 15px 0; font-size: ${headingFontSize}; font-weight: bold; text-transform: uppercase; letter-spacing: 1px;">${data.company_name}</h1>` : ''}
-      ${data.company_address && data.company_address.trim() ? `<p style="margin: 8px 0; font-size: ${fontSize};">${data.company_address}</p>` : ''}
-      ${data.company_phone && data.company_phone.trim() ? `<p style="margin: 8px 0; font-size: ${fontSize};">${data.company_phone}</p>` : ''}
+  <div class="header">
+    <div class="company-details">
+      <h1>${data.company_name}</h1>
+      <div>${data.company_address}</div>
+      <div>${data.company_phone}</div>
     </div>
-    ` : ''}
+    <div class="invoice-title">
+      <h2>INVOICE</h2>
+      <div class="meta-grid">
+        <span class="meta-label">NO:</span> <span>${data.transaction_id}</span>
+        <span class="meta-label">DATE:</span> <span>${data.date}</span>
+        <span class="meta-label">CASHIER:</span> <span>${data.cashier_name}</span>
+      </div>
+    </div>
+  </div>
+
+  ${data.customer_name ? `
+  <div class="customer-section">
+    <div style="font-weight: bold; margin-bottom: 5px; color: #7f8c8d; font-size: 12px; text-transform: uppercase;">Bill To:</div>
+    <div style="font-size: 16px; font-weight: bold;">${data.customer_name}</div>
+  </div>
+  ` : ''}
+
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 5%">#</th>
+        <th style="width: 45%">Item Description</th>
+        <th style="width: 15%" class="text-right">Qty</th>
+        <th style="width: 15%" class="text-right">Price</th>
+        <th style="width: 20%" class="text-right">Total</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${data.items.map((item, i) => `
+      <tr>
+        <td>${i + 1}</td>
+        <td>
+          <div style="font-weight: 500;">${item.name}</div>
+        </td>
+        <td class="text-right">${this.formatQuantity(item.quantity)}</td>
+        <td class="text-right">Rp ${this.formatPrice(item.price)}</td>
+        <td class="text-right">Rp ${this.formatPrice(item.total)}</td>
+      </tr>
+      `).join('')}
+    </tbody>
+  </table>
+
+  <div class="totals-section">
+    <div class="total-row">
+      <span>Subtotal</span>
+      <span>Rp ${this.formatPrice(data.subtotal)}</span>
+    </div>
+    ${data.discount > 0 ? `
+    <div class="total-row" style="color: #e74c3c;">
+      <span>Discount</span>
+      <span>- Rp ${this.formatPrice(data.discount)}</span>
+    </div>` : ''}
+    ${data.tax > 0 ? `
+    <div class="total-row">
+      <span>Tax</span>
+      <span>Rp ${this.formatPrice(data.tax)}</span>
+    </div>` : ''}
     
-    <div style="text-align: center; margin-bottom: 30px;">
-      <h2 style="margin: 0; font-size: ${titleFontSize}; font-weight: bold; text-transform: uppercase; letter-spacing: 2px;">INVOICE</h2>
+    <div class="total-row grand-total">
+      <span>TOTAL</span>
+      <span>Rp ${this.formatPrice(data.total)}</span>
     </div>
     
-    <table>
-      <tr>
-        <td><strong>Nomor Invoice:</strong></td>
-        <td>${data.transaction_id}</td>
-        <td><strong>Tanggal:</strong></td>
-        <td>${data.date}</td>
-      </tr>
-      <tr>
-        <td><strong>Waktu:</strong></td>
-        <td>${data.time}</td>
-        <td><strong>Kasir:</strong></td>
-        <td>${data.cashier_name}</td>
-      </tr>
-      ${data.customer_name ? `
-      <tr>
-        <td colspan="4"><strong>Kepada:</strong> ${data.customer_name}</td>
-      </tr>
-      ` : ''}
-    </table>
-    
-    <table>
-      <thead>
-        <tr>
-          <th>No</th>
-          <th>Nama Barang</th>
-          <th>Qty</th>
-          <th>Harga Satuan</th>
-          <th>Total</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${data.items && data.items.length > 0 ? data.items.map((item, index) => `
-        <tr>
-          <td>${index + 1}</td>
-          <td>${item.name}</td>
-          <td>${this.formatQuantity(item.quantity)}</td>
-          <td>Rp ${item.price.toLocaleString('id-ID')}</td>
-          <td>Rp ${item.total.toLocaleString('id-ID')}</td>
-        </tr>
-        `).join('') : '<tr><td colspan="5">Tidak ada item</td></tr>'}
-      </tbody>
-    </table>
-    
-    <table style="width: 300px; margin-left: auto;">
-      <tr>
-        <td><strong>Subtotal:</strong></td>
-        <td style="text-align: right;">Rp ${data.subtotal.toLocaleString('id-ID')}</td>
-      </tr>
-      ${data.discount > 0 ? `
-      <tr>
-        <td><strong>Diskon:</strong></td>
-        <td style="text-align: right;">Rp ${data.discount.toLocaleString('id-ID')}</td>
-      </tr>
-      ` : ''}
-      ${data.tax > 0 ? `
-      <tr>
-        <td><strong>Pajak:</strong></td>
-        <td style="text-align: right;">Rp ${data.tax.toLocaleString('id-ID')}</td>
-      </tr>
-      ` : ''}
-      <tr class="total-row">
-        <td><strong>TOTAL:</strong></td>
-        <td style="text-align: right;">Rp ${data.total.toLocaleString('id-ID')}</td>
-      </tr>
-      <tr>
-        <td><strong>Dibayar (${data.payment_method === 'cash' ? 'Tunai' : data.payment_method === 'transfer' ? 'Transfer' : data.payment_method === 'qris' ? 'QRIS' : data.payment_method === 'ewallet' ? 'E-Wallet' : data.payment_method}):</strong></td>
-        <td style="text-align: right;">Rp ${data.paid_amount.toLocaleString('id-ID')}</td>
-      </tr>
-      <tr>
-        <td><strong>Kembalian:</strong></td>
-        <td style="text-align: right;">Rp ${data.change.toLocaleString('id-ID')}</td>
-      </tr>
-    </table>
-    
-    ${settings.printFooter ? `
-    <div style="text-align: center; margin-top: 40px; padding-top: 20px; border-top: 2px solid #000;">
-      ${data.receipt_footer && data.receipt_footer.trim() ? `<p style="margin: 15px 0; font-size: ${fontSize};">${data.receipt_footer}</p>` : ''}
-      <p style="font-size: ${parseInt(fontSize) - 2}px; color: #666; margin-top: 10px;">Dicetak pada: ${new Date().toLocaleString('id-ID')}</p>
+    <div class="total-row" style="margin-top: 10px; color: #7f8c8d;">
+      <span>Paid (${data.payment_method.toUpperCase()})</span>
+      <span>Rp ${this.formatPrice(data.paid_amount)}</span>
     </div>
-    ` : ''}
+    ${data.change > 0 ? `
+    <div class="total-row" style="color: #7f8c8d;">
+      <span>Chnage</span>
+      <span>Rp ${this.formatPrice(data.change)}</span>
+    </div>` : ''}
+  </div>
+
+  ${data.receipt_footer ? `
+  <div style="margin-top: 40px;">
+    <p><strong>Note:</strong> ${data.receipt_footer}</p>
+  </div>` : ''}
+
+  <div class="footer">
+    <p>Thank you for your business!</p>
+    <p>Generated on ${new Date().toLocaleString('id-ID')}</p>
   </div>
 </body>
 </html>`;
@@ -980,14 +843,14 @@ class PrinterService {
 
       // Get company settings with outlet data (address, phone from outlet)
       const companySettings = await this.getCompanySettings(outletId);
-      
+
       console.log('[printReceipt] Company settings with outlet:', {
         outletId,
         company_name: companySettings.company_name,
         company_address: companySettings.company_address,
         company_phone: companySettings.company_phone,
       });
-      
+
       // Merge company settings into receiptData (outlet data takes priority)
       const mergedReceiptData: ReceiptData = {
         ...receiptData,
@@ -1017,7 +880,7 @@ class PrinterService {
 
       // Try to print using Bluetooth with fallback
       const printResult = await this.printWithFallback(receipt);
-      
+
       if (!printResult.success) {
         throw new Error(printResult.error || 'Gagal mencetak struk ke printer. Pastikan printer terhubung dan siap.');
       }
@@ -1090,15 +953,15 @@ class PrinterService {
 
       // Build list of printers to try (connected first, then all saved, then paired)
       let printersToTry: any[] = [];
-      
+
       // First priority: printers marked as connected
       printersToTry = savedPrinters.filter((p: any) => p.isConnected === true && p.macAddress);
-      
+
       // Second priority: all saved printers with MAC address
       if (printersToTry.length === 0) {
         printersToTry = savedPrinters.filter((p: any) => p.macAddress);
       }
-      
+
       // Third priority: paired devices from system
       if (printersToTry.length === 0) {
         try {
@@ -1134,7 +997,7 @@ class PrinterService {
           // Ignore
         }
       }
-      
+
       if (printersToTry.length === 0) {
         return {
           connected: false,
@@ -1145,13 +1008,13 @@ class PrinterService {
       // Try each printer in order
       for (const printer of printersToTry) {
         if (!printer.macAddress) continue;
-        
+
         try {
           await BluetoothManager.connect(printer.macAddress);
           console.log('✅ Printer connection verified:', printer.name);
           // Wait for connection to stabilize
           await new Promise(resolve => setTimeout(resolve, 300));
-          
+
           // Update printer status in storage
           if (savedPrinters.length > 0) {
             const updated = savedPrinters.map((p: any) => ({
@@ -1160,7 +1023,7 @@ class PrinterService {
             }));
             await AsyncStorage.setItem('savedBluetoothPrinters', JSON.stringify(updated));
           }
-          
+
           return { connected: true, printer };
         } catch (connectError: any) {
           const errorMsg = connectError?.message || String(connectError || '');
@@ -1176,14 +1039,14 @@ class PrinterService {
         return { connected: true };
       } catch (initError: any) {
         const errorMsg = initError?.message || String(initError || '');
-        
+
         if (errorMsg.includes('connection') || errorMsg.includes('connect')) {
           return {
             connected: false,
             message: 'Printer tidak terhubung. Pastikan printer sudah di-pair dan hubungkan melalui menu Pengaturan Printer.',
           };
         }
-        
+
         if (errorMsg.includes('permission') || errorMsg.includes('Permission')) {
           return {
             connected: false,
@@ -1226,7 +1089,7 @@ class PrinterService {
     // Strategy 1: Try BluetoothEscposPrinter (Primary - for Bluetooth Classic)
     try {
       console.log('🖨️ [Strategy 1] Attempting print with BluetoothEscposPrinter...');
-      
+
       // Check if BluetoothEscposPrinter is available
       if (!BluetoothEscposPrinter || typeof BluetoothEscposPrinter.printerInit !== 'function') {
         throw new Error('BluetoothEscposPrinter not available (native module not linked)');
@@ -1240,7 +1103,7 @@ class PrinterService {
         if (savedBluetooth) {
           const savedPrinters: any[] = JSON.parse(savedBluetooth);
           const connectedPrinter = savedPrinters.find((p: any) => p.isConnected === true);
-          
+
           if (connectedPrinter && connectedPrinter.macAddress) {
             printerToUse = connectedPrinter;
           }
@@ -1248,7 +1111,7 @@ class PrinterService {
       } catch (storageError) {
         console.warn('Failed to load saved printers:', storageError);
       }
-      
+
       // If no connected printer in storage, try to get from connection check
       if (!printerToUse) {
         // Try to get first available paired printer
@@ -1262,7 +1125,7 @@ class PrinterService {
           // Ignore
         }
       }
-      
+
       // Ensure we're connected to the printer
       if (printerToUse && printerToUse.macAddress) {
         try {
@@ -1274,7 +1137,7 @@ class PrinterService {
           throw new Error(`Tidak dapat terhubung ke printer "${printerToUse.name}". Pastikan printer aktif dan terhubung.`);
         }
       }
-      
+
       // Initialize printer with retry logic
       let initRetries = 0;
       const maxInitRetries = 3;
@@ -1286,16 +1149,16 @@ class PrinterService {
         } catch (initError: any) {
           initRetries++;
           const errorMsg = initError?.message || String(initError || '');
-          
+
           if (initRetries >= maxInitRetries) {
             throw new Error(`Tidak dapat menginisialisasi printer: ${errorMsg}`);
           }
-          
+
           console.log(`⚠️  Printer init retry ${initRetries}/${maxInitRetries}...`);
           await new Promise(resolve => setTimeout(resolve, 500 * initRetries));
         }
       }
-      
+
       // Apply font size based on settings
       // Font type: 0 = normal, 1 = bold, 2 = double width, 3 = double height, 4 = double width+height
       let fontType = 0;
@@ -1320,16 +1183,16 @@ class PrinterService {
           fonttype: fontType === 1 ? 1 : 0, // Bold if needed
         });
       }
-      
+
       // Feed and cut
       await BluetoothEscposPrinter.printAndFeed(3);
-      
+
       console.log('✅ Receipt printed successfully (BluetoothEscposPrinter)');
       return { success: true };
     } catch (btError1: any) {
       const errorMsg1 = btError1?.message || String(btError1 || 'Unknown error');
       console.warn('⚠️ [Strategy 1] BluetoothEscposPrinter failed:', errorMsg1);
-      
+
       // Strategy 2: NetPrinter (WiFi/LAN)
       try {
         console.log('🖨️ [Strategy 2] Attempting print with NetPrinter (WiFi/LAN)...');
@@ -1349,7 +1212,7 @@ class PrinterService {
       } catch (netError: any) {
         const errorMsg2 = netError?.message || String(netError || 'Unknown error');
         console.warn('⚠️ [Strategy 2] NetPrinter failed:', errorMsg2);
-        
+
         // Strategy 3: USBPrinter
         try {
           console.log('🖨️ [Strategy 3] Attempting print with USBPrinter...');
@@ -1373,7 +1236,7 @@ class PrinterService {
             netPrinter: errorMsg2,
             usbPrinter: errorMsg3,
           });
-          
+
           // Generate user-friendly error message
           let userErrorMessage = 'Gagal mencetak struk ke printer.\n\n';
           userErrorMessage += 'Coba langkah berikut:\n';
@@ -1381,10 +1244,10 @@ class PrinterService {
           userErrorMessage += '• Periksa izin Bluetooth/Location (Android)\n';
           userErrorMessage += '• Pastikan native module sudah ter-link (development build)\n';
           userErrorMessage += '\nStruk sudah disimpan dan dapat dicetak nanti.';
-          
-          return { 
-            success: false, 
-            error: userErrorMessage 
+
+          return {
+            success: false,
+            error: userErrorMessage
           };
         }
       }
@@ -1426,7 +1289,7 @@ class PrinterService {
       // Try to print using thermal printer with fallback strategies
       // This uses the same fallback mechanism as printReceipt
       const printResult = await this.printWithFallback(receiptContent);
-      
+
       if (printResult.success) {
         console.log('✅ Closing receipt printed successfully');
         return true;
@@ -1448,46 +1311,46 @@ class PrinterService {
    */
   private generateClosingReceipt(data: ClosingData): string {
     let receipt = '';
-    
+
     // Header perusahaan
     receipt += '================================\n';
     receipt += `       ${data.company_name}\n`;
     receipt += `    ${data.company_address}\n`;
     receipt += `      ${data.company_phone}\n`;
     receipt += '================================\n\n';
-    
+
     // Judul
     receipt += '        LAPORAN CLOSING\n';
     receipt += '         SHIFT HARI INI\n\n';
     receipt += '================================\n';
-    
+
     // Info tanggal dan kasir
     receipt += `Tanggal      : ${data.date}\n`;
     receipt += `Waktu Closing: ${data.time}\n`;
     receipt += `Kasir        : ${data.cashier_name}\n`;
     receipt += `Email        : ${data.cashier_email}\n`;
     receipt += '================================\n\n';
-    
+
     // Ringkasan transaksi
     receipt += 'RINGKASAN TRANSAKSI:\n';
     receipt += '--------------------------------\n';
     receipt += `Total Transaksi : ${data.total_transactions} transaksi\n`;
-    receipt += `Total Pendapatan : Rp ${data.total_revenue.toLocaleString('id-ID')}\n`;
+    receipt += `Total Pendapatan : Rp ${this.formatPrice(data.total_revenue)}\n`;
     receipt += '--------------------------------\n\n';
-    
+
     // Breakdown per metode pembayaran
     if (data.revenue_by_payment && data.revenue_by_payment.length > 0) {
       receipt += 'PENDAPATAN PER METODE:\n';
       receipt += '--------------------------------\n';
       data.revenue_by_payment.forEach(payment => {
         const methodName = payment.method.padEnd(12);
-        const amount = `Rp ${payment.amount.toLocaleString('id-ID')}`.padStart(15);
+        const amount = `Rp ${this.formatPrice(payment.amount)}`.padStart(15);
         const count = `(${payment.count}x)`.padStart(8);
         receipt += `${methodName}: ${amount} ${count}\n`;
       });
       receipt += '--------------------------------\n\n';
     }
-    
+
     // Footer
     receipt += '================================\n';
     receipt += '    LAPORAN INI ADALAH BUKTI\n';
@@ -1495,7 +1358,7 @@ class PrinterService {
     receipt += '================================\n\n';
     receipt += `Dicetak pada: ${new Date().toLocaleString('id-ID')}\n`;
     receipt += '================================\n';
-    
+
     return receipt;
   }
 }

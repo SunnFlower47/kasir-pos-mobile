@@ -10,7 +10,8 @@
         "./src/*"
       ]
     },
-    "baseUrl": "."
+    "baseUrl": ".",
+    "jsx": "react-native"
   },
   "include": [
     "**/*.ts",

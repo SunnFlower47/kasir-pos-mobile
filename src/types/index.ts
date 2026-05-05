@@ -59,6 +59,20 @@ export interface Product {
   is_active: boolean;
   image?: string | null;
   stock_quantity?: number; // Added for POS stock display
+  product_units?: ProductUnit[];
+}
+
+export interface ProductUnit {
+  id: number;
+  product_id: number;
+  unit_id: number;
+  unit: Unit;
+  conversion_factor: number;
+  purchase_price?: number;
+  selling_price?: number;
+  wholesale_price?: number;
+  barcode?: string;
+  is_active?: boolean;
 }
 
 export interface Category {
@@ -117,6 +131,7 @@ export interface Transaction {
   user_id: number;
   user?: User;
   transaction_date: string;
+  settled_at?: string;
   subtotal: number;
   discount_amount: number;
   tax_amount: number;
@@ -136,6 +151,9 @@ export interface TransactionItem {
   product?: Product;
   quantity: number;
   unit_price: number;
+  unit_id?: number | null;
+  unit?: Unit;
+  conversion_factor?: number;
   purchase_price?: number; // Snapshot of purchase price at transaction time
   total_price: number;
 }
@@ -247,6 +265,7 @@ export interface TransactionForm {
     product_id: number;
     quantity: number;
     unit_price: number;
+    unit_id?: number | null;
   }[];
 }
 
@@ -255,6 +274,9 @@ export interface CartItem {
   product: Product;
   quantity: number;
   unit_price: number;
+  unit_id?: number | null; // Selected unit ID
+  unit?: Unit; // Selected unit details
+  conversion_factor?: number;
   total_price: number;
   discount?: number;
 }

@@ -211,6 +211,31 @@ const TransactionHistoryScreen = () => {
     }
   };
 
+  const calculateTransactionDiscounts = (transaction: Transaction) => {
+    const txAny = transaction as any;
+    const items = txAny.transaction_items || txAny.transactionItems || txAny.items || [];
+
+    const itemDiscountFromField = items
+      .reduce((sum: number, item: any) => sum + Number(item.discount_amount || 0), 0);
+
+    const itemDiscountFromDiff = items
+      .reduce((sum: number, item: any) => {
+        const qty = Number(item.quantity || 0);
+        const unitPrice = Number(item.unit_price || item.price || 0);
+        const lineTotal = Number(item.total_price || item.subtotal || 0);
+        return sum + Math.max(0, (qty * unitPrice) - lineTotal);
+      }, 0);
+
+    const itemDiscountTotal = itemDiscountFromField > 0 ? itemDiscountFromField : itemDiscountFromDiff;
+    const globalDiscount = Number(txAny.discount_amount || 0);
+
+    return {
+      itemDiscountTotal,
+      globalDiscount,
+      totalDiscount: itemDiscountTotal + globalDiscount,
+    };
+  };
+
   const handlePrintReceipt = useCallback(async (transaction: Transaction) => {
     try {
       // Haptic feedback
@@ -218,15 +243,27 @@ const TransactionHistoryScreen = () => {
       
       // Load printer settings
       await printerService.loadSettings();
+
+      // Always fetch transaction detail first to avoid missing item-level fields from list payload
+      let txForPrint: any = transaction;
+      try {
+        const detailResponse = await apiService.getTransaction(transaction.id);
+        if (detailResponse.success && detailResponse.data) {
+          txForPrint = detailResponse.data;
+        }
+      } catch (detailError) {
+        console.warn('Failed to fetch transaction detail for print, fallback to list payload', detailError);
+      }
       
       // Prepare receipt data from transaction
-      const transactionDate = new Date(transaction.transaction_date);
-      const items = (transaction.transaction_items || (transaction as any).items || []).map((item: any) => ({
+      const transactionDate = new Date(txForPrint.transaction_date);
+      const items = (txForPrint.transaction_items || txForPrint.transactionItems || txForPrint.items || []).map((item: any) => ({
         name: item.product?.name || 'Unknown Product',
         quantity: item.quantity,
         price: item.unit_price || item.price || 0,
         total: item.total_price || item.subtotal || 0,
       }));
+      const { itemDiscountTotal, globalDiscount, totalDiscount } = calculateTransactionDiscounts(txForPrint);
       
       // Format cashier name with role if available
       let cashierName = 'Kasir';
@@ -241,19 +278,21 @@ const TransactionHistoryScreen = () => {
       }
       
       const receiptData = {
-        transaction_id: transaction.transaction_number,
+        transaction_id: txForPrint.transaction_number,
         date: transactionDate.toLocaleDateString('id-ID'),
         time: transactionDate.toLocaleTimeString('id-ID'),
         cashier_name: cashierName,
-        customer_name: transaction.customer?.name || undefined,
+        customer_name: txForPrint.customer?.name || undefined,
         items: items,
-        subtotal: transaction.subtotal || 0,
-        tax: transaction.tax_amount || 0,
-        discount: transaction.discount_amount || 0,
-        total: transaction.total_amount,
-        payment_method: transaction.payment_method,
-        paid_amount: transaction.paid_amount || 0,
-        change: transaction.change_amount || 0,
+        subtotal: txForPrint.subtotal || 0,
+        tax: txForPrint.tax_amount || 0,
+        discount: totalDiscount,
+        item_discount: itemDiscountTotal,
+        global_discount: globalDiscount,
+        total: txForPrint.total_amount,
+        payment_method: txForPrint.payment_method,
+        paid_amount: txForPrint.paid_amount || 0,
+        change: txForPrint.change_amount || 0,
         company_name: 'KASIR POS SYSTEM', // Will be overridden by getCompanySettings
         company_address: 'Alamat Toko', // Will be overridden by getCompanySettings
         company_phone: 'Telp: -', // Will be overridden by getCompanySettings
@@ -261,7 +300,7 @@ const TransactionHistoryScreen = () => {
       };
       
       // Get outlet ID from transaction or user
-      const outletId = transaction.outlet_id || transaction.outlet?.id || user?.outlet_id || user?.outlet?.id || null;
+      const outletId = txForPrint.outlet_id || txForPrint.outlet?.id || user?.outlet_id || user?.outlet?.id || null;
       
       // Print receipt with outlet ID to get correct company data
       const printSuccess = await printerService.printReceipt(receiptData, outletId);
@@ -286,7 +325,7 @@ const TransactionHistoryScreen = () => {
       }
       toast.error('Gagal mencetak struk: ' + (error.message || 'Unknown error'));
     }
-  }, [toast]);
+  }, [toast, user]);
 
   const renderTransaction = ({ item }: { item: Transaction }) => {
     const itemCount = (item.transaction_items || (item as any).items || []).length;
@@ -399,6 +438,10 @@ const TransactionHistoryScreen = () => {
       </TouchableOpacity>
     );
   };
+
+  const selectedDiscounts = selectedTransaction
+    ? calculateTransactionDiscounts(selectedTransaction)
+    : { itemDiscountTotal: 0, globalDiscount: 0, totalDiscount: 0 };
 
   return (
     <View style={styles.container}>
@@ -637,6 +680,14 @@ const TransactionHistoryScreen = () => {
                       {formatDateTime(selectedTransaction.transaction_date)}
                     </Text>
                   </View>
+                  {(selectedTransaction as any).settled_at && (
+                    <View style={styles.detailRow}>
+                      <Text style={styles.detailLabel}>Waktu Pelunasan:</Text>
+                      <Text style={[styles.detailValue, { color: theme.commonColors.success }]}>
+                        {formatDateTime((selectedTransaction as any).settled_at)}
+                      </Text>
+                    </View>
+                  )}
                   <View style={styles.detailRow}>
                     <Text style={styles.detailLabel}>Status:</Text>
                     <Text style={styles.detailValue}>
@@ -680,12 +731,30 @@ const TransactionHistoryScreen = () => {
                       {formatCurrency(selectedTransaction.subtotal || 0)}
                     </Text>
                   </View>
-                  <View style={styles.summaryRow}>
-                    <Text style={styles.summaryLabel}>Diskon:</Text>
-                    <Text style={styles.summaryValue}>
-                      -{formatCurrency(selectedTransaction.discount_amount || 0)}
-                    </Text>
-                  </View>
+                  {selectedDiscounts.itemDiscountTotal > 0 && (
+                    <View style={styles.summaryRow}>
+                      <Text style={styles.summaryLabel}>Diskon Item:</Text>
+                      <Text style={styles.summaryValue}>
+                        -{formatCurrency(selectedDiscounts.itemDiscountTotal)}
+                      </Text>
+                    </View>
+                  )}
+                  {selectedDiscounts.globalDiscount > 0 && (
+                    <View style={styles.summaryRow}>
+                      <Text style={styles.summaryLabel}>Diskon Global:</Text>
+                      <Text style={styles.summaryValue}>
+                        -{formatCurrency(selectedDiscounts.globalDiscount)}
+                      </Text>
+                    </View>
+                  )}
+                  {selectedDiscounts.totalDiscount > 0 && (
+                    <View style={styles.summaryRow}>
+                      <Text style={styles.summaryLabel}>Total Diskon:</Text>
+                      <Text style={styles.summaryValue}>
+                        -{formatCurrency(selectedDiscounts.totalDiscount)}
+                      </Text>
+                    </View>
+                  )}
                   <View style={styles.summaryRow}>
                     <Text style={styles.summaryLabel}>Pajak:</Text>
                     <Text style={styles.summaryValue}>
